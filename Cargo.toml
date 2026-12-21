@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+repository = "https://github.com/kingof9x/Test-Bench-"
+publish = false
+
+[workspace.dependencies]
+tb-collect = { path = "crates/tb-collect" }
+
+clap = { version = "4.6", features = ["derive"] }
+windows = "0.101"
+windows-registry = "0.101"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"

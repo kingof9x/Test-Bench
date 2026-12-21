@@ -1,0 +1,15 @@
+[package]
+name = "tb-collect"
+description = "Platform probing and metric collectors for TestIng-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows-registry.workspace = true
