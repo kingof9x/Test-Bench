@@ -8,6 +8,10 @@ use super::PlatformInfo;
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 const PROCESSORS: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor";
 
+/// Vendor and device ID of the "Microsoft Basic Render Driver", which renders on the CPU. Windows
+/// does not set the software flag on it when the machine has no other adapter.
+const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x008c);
+
 pub(super) fn detect() -> PlatformInfo {
     let (os, kernel) = os_version();
     let (cpu, logical_cpus) = cpu();
@@ -73,8 +77,9 @@ fn gpus() -> windows::core::Result<Vec<String>> {
         };
         // SAFETY: `adapter` is a live interface.
         let desc = unsafe { adapter.GetDesc1()? };
-        // Skips the "Microsoft Basic Render Driver" CPU fallback.
-        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+            || (desc.VendorId, desc.DeviceId) == BASIC_RENDER_DRIVER
+        {
             continue;
         }
         let end = desc.Description.iter().position(|&c| c == 0);
