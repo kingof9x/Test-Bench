@@ -15,10 +15,15 @@ pub fn render(version: &str, info: &PlatformInfo) -> String {
         ("Kernel", or_missing(&info.kernel)),
         ("CPU", cpu),
     ];
-    if info.gpus.is_empty() {
-        rows.push(("GPU", NOT_DETECTED.to_owned()));
-    }
     rows.extend(info.gpus.iter().map(|gpu| ("GPU", gpu.clone())));
+    match &info.gpu_note {
+        Some(note) if info.gpus.is_empty() => {
+            rows.push(("GPU", format!("{NOT_DETECTED}: {note}")));
+        }
+        Some(note) => rows.push(("", format!("Some GPUs may be missing: {note}"))),
+        None if info.gpus.is_empty() => rows.push(("GPU", NOT_DETECTED.to_owned())),
+        None => {}
+    }
 
     let mut out = format!("TestIng-bench {version}\n\n");
     for (label, value) in rows {
@@ -39,6 +44,7 @@ mod tests {
             cpu: Some("AMD Ryzen 9 7950X".into()),
             logical_cpus: Some(32),
             gpus: vec!["GPU one".into(), "GPU two".into()],
+            gpu_note: None,
         };
         assert_eq!(
             render("1.2.3", &info),
@@ -59,7 +65,10 @@ mod tests {
             cpu: None,
             logical_cpus: None,
             gpus: vec![],
+            gpu_note: Some("the driver crashed".into()),
         };
-        assert_eq!(render("1.2.3", &info).matches(NOT_DETECTED).count(), 4);
+        let text = render("1.2.3", &info);
+        assert_eq!(text.matches(NOT_DETECTED).count(), 4);
+        assert!(text.contains("the driver crashed"));
     }
 }

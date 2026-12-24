@@ -11,10 +11,20 @@ publish = false
 
 [workspace.dependencies]
 tb-collect = { path = "crates/tb-collect" }
+tb-core = { path = "crates/tb-core" }
+tb-runner = { path = "crates/tb-runner" }
+tb-store = { path = "crates/tb-store" }
 
 clap = { version = "4.6", features = ["derive"] }
+ctrlc = "3.5"
+libc = "0.2"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3"
 windows = "0.101"
 windows-registry = "0.101"
+zstd = "0.14"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

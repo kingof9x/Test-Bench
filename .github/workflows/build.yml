@@ -2,6 +2,9 @@ name: Build and release
 
 on:
   pull_request:
+  # Fills the build cache that pull requests read.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -90,6 +93,8 @@ jobs:
       CARGO_TERM_COLOR: always
       # Debug info is most of a debug build's link time and size.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # Test builds report their own CPU overhead, so they should not be slowed down.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
       TESTING_BENCH_VERSION: ${{ needs.version.outputs.version }}
       PROFILE: ${{ needs.version.outputs.release == 'true' && 'release' || 'debug' }}
     steps:
@@ -112,6 +117,21 @@ jobs:
         run: cargo build --locked -p tb-cli ${{ env.PROFILE == 'release' && '--release' || '' }}
       - name: Run doctor
         run: ./target/$PROFILE/${{ matrix.binary }} doctor
+      # A user session is what a desktop has, and what lets systemd give each run its own cgroup.
+      - name: Start a systemd user session
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: Test process trees in a cgroup
+        if: runner.os == 'Linux'
+        env:
+          TESTING_BENCH_EXPECT_CGROUP: "1"
+        run: |
+          timeout 30 bash -c 'until busctl --user status > /dev/null 2>&1; do sleep 0.5; done'
+          cargo test --locked -p tb-runner --test process_tree -- --nocapture
+      - name: Measure 7-Zip
+        run: ./target/$PROFILE/${{ matrix.binary }} run --db runs.db -- 7z b 1 > 7z.log
       - name: Name the download
         run: |
           mkdir dist

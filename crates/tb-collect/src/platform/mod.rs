@@ -20,6 +20,8 @@ pub struct PlatformInfo {
     pub cpu: Option<String>,
     pub logical_cpus: Option<usize>,
     pub gpus: Vec<String>,
+    /// Why `gpus` may be empty or incomplete.
+    pub gpu_note: Option<String>,
 }
 
 impl PlatformInfo {

@@ -16,4 +16,12 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+ctrlc.workspace = true
 tb-collect.workspace = true
+tb-core.workspace = true
+tb-runner.workspace = true
+tb-store.workspace = true
+
+
+[dev-dependencies]
+tempfile.workspace = true

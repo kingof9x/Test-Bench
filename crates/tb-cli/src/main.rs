@@ -1,4 +1,5 @@
 mod doctor;
+mod run;
 
 use clap::{Parser, Subcommand};
 
@@ -20,15 +21,23 @@ struct Cli {
 enum Command {
     /// Show the OS, CPU and GPU that TestIng-bench detects on this machine
     Doctor,
+    /// Run a program and measure its CPU, memory and I/O, including every process it starts
+    Run(run::Args),
 }
 
 fn main() {
-    match Cli::parse().command {
-        Command::Doctor => print!(
-            "{}",
-            doctor::render(VERSION, &tb_collect::platform::PlatformInfo::detect())
-        ),
-    }
+    let code = match Cli::parse().command {
+        Command::Doctor => {
+            let info = tb_collect::platform::PlatformInfo::detect();
+            print!("{}", doctor::render(VERSION, &info));
+            0
+        }
+        Command::Run(args) => run::run(args).unwrap_or_else(|error| {
+            eprintln!("Error: {error}");
+            1
+        }),
+    };
+    std::process::exit(code);
 }
 
 #[cfg(test)]

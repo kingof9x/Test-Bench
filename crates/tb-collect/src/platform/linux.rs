@@ -17,6 +17,7 @@ pub(super) fn detect() -> PlatformInfo {
         cpu: cpu_model(&cpuinfo),
         logical_cpus: logical_cpus(&cpuinfo),
         gpus: gpus(),
+        gpu_note: None,
     }
 }
 

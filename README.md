@@ -10,11 +10,28 @@ It is built to compare:
 
 ## Status
 
-Early. The only command so far is `doctor`, which shows the OS, CPU and GPU of the machine it runs on:
+Early. Two commands work so far.
+
+`doctor` shows the OS, CPU and GPU of the machine it runs on:
 
 ```
 testing-bench doctor
 ```
+
+`run` launches a program and measures CPU, memory and I/O for the whole process tree:
+
+```
+testing-bench run -- 7z b
+```
+
+Everything after `--` is the program and its arguments. Measuring stops when the program and every process it started have exited; `--stop-at-exit` stops when the program itself exits. Each run is saved to an SQLite database: `~/.local/share/testing-bench/runs.db` on Linux, `%LOCALAPPDATA%\testing-bench\runs.db` on Windows.
+
+### What the numbers mean
+
+- **CPU time** covers every process in the tree, including those that exited between two samples. It comes from a cgroup on Linux and a Job Object on Windows. Without a systemd user session, Linux falls back to adding up `/proc`, which misses processes whose parent ignores their exit.
+- **Memory** is sampled, 10 times a second unless you change `--rate`, so a very short spike can be missed. RSS (Linux) and working set (Windows) count memory shared between processes once for each process. PSS splits shared memory instead. Private bytes are what a process has reserved for itself, in RAM or paged out.
+- **I/O** is every byte passed through read and write calls, on both systems, whether it came from disk or cache. Linux also shows the part that went to disk.
+- A program started through a service, such as WMI on Windows or a daemon that is already running, is not a child of the launched program and is not measured.
 
 ## Workspace
 

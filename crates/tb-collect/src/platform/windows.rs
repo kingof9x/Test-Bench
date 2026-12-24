@@ -1,5 +1,5 @@
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
 };
 use windows_registry::LOCAL_MACHINE;
 
@@ -15,12 +15,14 @@ const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x008c);
 pub(super) fn detect() -> PlatformInfo {
     let (os, kernel) = os_version();
     let (cpu, logical_cpus) = cpu();
+    let (gpus, gpu_note) = gpus();
     PlatformInfo {
         os,
         kernel,
         cpu,
         logical_cpus,
-        gpus: gpus().unwrap_or_default(),
+        gpus,
+        gpu_note,
     }
 }
 
@@ -66,20 +68,36 @@ fn cpu() -> (Option<String>, Option<usize>) {
     (name, count)
 }
 
-fn gpus() -> windows::core::Result<Vec<String>> {
+/// The cards that were found, and a note when there are none or listing them failed part way.
+fn gpus() -> (Vec<String>, Option<String>) {
+    let mut gpus = Vec::new();
+    let note = match list_gpus(&mut gpus) {
+        Err(error) => Some(format!("listing the GPUs failed: {error}")),
+        Ok(true) if gpus.is_empty() => {
+            Some("only Microsoft's basic display driver is active".into())
+        }
+        Ok(_) => None,
+    };
+    (gpus, note)
+}
+
+/// Returns whether any software adapters were skipped.
+fn list_gpus(gpus: &mut Vec<String>) -> windows::core::Result<bool> {
     // SAFETY: no preconditions; the returned COM pointer is owned by `factory`.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
-    let mut gpus = Vec::new();
+    let mut skipped = false;
     for index in 0.. {
         // SAFETY: `factory` is a live interface; an index past the end returns an error.
-        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
-            break;
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+            adapter => adapter?,
         };
         // SAFETY: `adapter` is a live interface.
         let desc = unsafe { adapter.GetDesc1()? };
         if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
             || (desc.VendorId, desc.DeviceId) == BASIC_RENDER_DRIVER
         {
+            skipped = true;
             continue;
         }
         let end = desc.Description.iter().position(|&c| c == 0);
@@ -91,7 +109,7 @@ fn gpus() -> windows::core::Result<Vec<String>> {
             desc.DeviceId
         ));
     }
-    Ok(gpus)
+    Ok(skipped)
 }
 
 #[cfg(test)]
