@@ -41,7 +41,7 @@ jobs:
           python -m pip install -q zstandard
           $h = @{ Authorization = "Bearer $env:GH_TOKEN" }
           Invoke-WebRequest -UseBasicParsing -Headers $h -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17742158001/zip" -OutFile C:\tb\old.exe
-          python .github\windows-check\m1.py C:\tb\$env:EXE C:\tb\old.exe
+          python .github\windows-check\m1b.py C:\tb\$env:EXE
 
   m1-as-written:
     runs-on: windows-latest
