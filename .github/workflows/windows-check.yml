@@ -9,68 +9,57 @@ permissions:
   contents: read
   actions: read
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  # The PR commit whose published exe is checked.
+  COMMIT: 5da8dc4ca6baad0963c67f76a68ebfb8a86781a4
+  EXE: testing-bench-windows-x64.exe
+
+defaults:
+  run:
+    shell: powershell
+
 jobs:
-  m0:
+  m1:
     runs-on: windows-latest
-    timeout-minutes: 15
-    env:
-      GH_TOKEN: ${{ github.token }}
-      ARTIFACT: "17481821399"
-      EXPECTED_SHA256: 43777911393626ac5bfdf00a43459718eeb30bfe20d438309e8cbadca092dc2c
-      EXE: testing-bench-windows-x64.exe
-    defaults:
-      run:
-        shell: powershell
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the published exe
+        run: &download |
+          $h = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions"
+          $runs = (Invoke-RestMethod -UseBasicParsing -Headers $h "$api/runs?head_sha=$env:COMMIT").workflow_runs
+          $run = $runs | Where-Object { $_.name -eq "Build and release" } | Select-Object -First 1
+          $found = (Invoke-RestMethod -UseBasicParsing -Headers $h "$api/runs/$($run.id)/artifacts").artifacts | Where-Object { $_.name -eq $env:EXE }
+          mkdir C:\tb | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Headers $h -Uri "$api/artifacts/$($found.id)/zip" -OutFile C:\tb\$env:EXE
+          "run $($run.id) artifact $($found.id) $($found.digest)"
+          Get-FileHash C:\tb\$env:EXE | Format-List Hash
+      - name: Known workloads
+        run: |
+          python -m pip install -q zstandard
+          python .github\windows-check\m1.py C:\tb\$env:EXE
+
+  m1-as-written:
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Download the published exe
-        run: |
-          $h = @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $u = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT/zip"
-          mkdir C:\tb | Out-Null
-          Invoke-WebRequest -UseBasicParsing -Headers $h -Uri $u -OutFile C:\tb\$env:EXE
-          $sum = (Get-FileHash C:\tb\$env:EXE).Hash
-          "sha256 $sum"
-          if ($sum -ne $env:EXPECTED_SHA256) { throw "not the published file" }
-      - name: DLL imports
-        if: always()
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -find VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe | Select-Object -First 1
-          & $vs /nologo /dependents C:\tb\$env:EXE
-      - name: Doctor in Windows PowerShell 5.1, as written in the PR
+        run: *download
+      - name: doctor
+        run: C:\tb\testing-bench-windows-x64.exe doctor
+      - name: PR step 1, 7-Zip benchmark
         if: always()
         run: |
           cd C:\tb
-          $PSVersionTable.PSVersion.ToString()
-          .\testing-bench-windows-x64.exe doctor
-          "exit $LASTEXITCODE"
-      - name: What Windows itself says
+          .\testing-bench-windows-x64.exe run -- "C:\Program Files\7-Zip\7z.exe" b
+      - name: PR step 3, a program that starts others
         if: always()
         run: |
-          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber
-          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors
-          Get-CimInstance Win32_VideoController | Format-List Name, PNPDeviceID, DriverVersion
-          cmd /c ver
-      - name: Other ways of running it
-        if: always()
-        shell: cmd
-        run: |
-          cd /d C:\tb
-          set "PATH=C:\Windows\System32"
-          echo --- clean PATH, redirected
-          %EXE% doctor > out.txt
-          echo exit %ERRORLEVEL%
-          type out.txt
-          echo --- version
-          %EXE% --version
-          echo exit %ERRORLEVEL%
-          echo --- no arguments
-          %EXE%
-          echo exit %ERRORLEVEL%
-          echo --- unknown command
-          %EXE% nonsense
-          echo exit %ERRORLEVEL%
-          exit /b 0
-      - name: As a standard user, not an administrator
+          cd C:\tb
+          .\testing-bench-windows-x64.exe run -- cmd /c "ping -n 4 127.0.0.1"
+      - name: As a standard user, default database
         if: always()
         run: |
           $pw = ConvertTo-SecureString ("Tb1!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
@@ -78,6 +67,6 @@ jobs:
           Add-LocalGroupMember -Group Users -Member tbstd
           icacls C:\tb /grant "tbstd:(OI)(CI)M" | Out-Null
           $c = New-Object pscredential "$env:COMPUTERNAME\tbstd", $pw
-          $p = Start-Process C:\tb\$env:EXE doctor -Credential $c -WorkingDirectory C:\tb -Wait -PassThru -RedirectStandardOutput C:\tb\std.txt -RedirectStandardError C:\tb\std.err
+          $p = Start-Process C:\tb\$env:EXE 'run -- cmd /c "ping -n 2 127.0.0.1"' -Credential $c -LoadUserProfile -WorkingDirectory C:\tb -Wait -PassThru -RedirectStandardOutput C:\tb\std.txt -RedirectStandardError C:\tb\std.err
           "exit $($p.ExitCode)"
           Get-Content C:\tb\std.txt, C:\tb\std.err
