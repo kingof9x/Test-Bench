@@ -1,0 +1,18 @@
+[package]
+name = "tb-runner"
+description = "Launchers and run scheduling for TestIng-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tb-collect.workspace = true
+tb-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
