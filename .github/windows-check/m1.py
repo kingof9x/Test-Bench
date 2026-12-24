@@ -68,7 +68,11 @@ for _ in range(5):
     print("reported peak: private", mib(peak(samples, "private_bytes")), "working set", mib(peak(samples, "resident_bytes")))
 held = "import time; b=bytearray(b'x')*(600<<20); time.sleep(1)"
 _, row, samples = tb(PY, "-c", held, show=False)
-print("held for 1 s:  private", mib(peak(samples, "private_bytes")), "working set", mib(peak(samples, "resident_bytes")))
+print("held for 1 s:  private", mib(peak(samples, "private_bytes")), "working set", mib(peak(samples, "resident_bytes")), "exact committed peak", mib(row["os_peak_bytes"]))
+code = "import mmap,time; time.sleep(.333); m=mmap.mmap(-1,600<<20); m.close(); time.sleep(.3)"
+for _ in range(3):
+    _, row, samples = tb(PY, "-c", code, show=False)
+    print("committed for microseconds: private", mib(peak(samples, "private_bytes")), "exact committed peak", mib(row["os_peak_bytes"]))
 
 title("4. Wall time of a trivial program, direct and measured (15 each, interleaved)")
 direct, measured = [], []
@@ -79,6 +83,20 @@ for _ in range(15):
     measured.append(tb("cmd", "/c", "exit", show=False)[1]["wall_us"] / 1000)
 print(f"median direct {sorted(direct)[7]:.1f} ms, reported by the tool {sorted(measured)[7]:.1f} ms "
       f"(range {min(measured):.1f} to {max(measured):.1f})")
+
+title("4b. Own overhead against what Windows charged the tool (whole process, 15.6 ms steps)")
+p = subprocess.Popen([EXE, "run", "--db", DB, "--rate", "100", "--", PY, "-c", "import time; time.sleep(8)"], stderr=subprocess.PIPE)
+p.communicate()
+times = [ctypes.c_uint64() for _ in range(4)]
+k32.GetProcessTimes(ctypes.c_void_p(int(p._handle)), *[ctypes.byref(t) for t in times])
+row, _, _ = newest()
+print(f"tool says {row['own_cpu_us']/1000:.1f} ms, Windows says {(times[2].value+times[3].value)/1e4:.1f} ms including start-up")
+
+title("4c. Opening a database made by the previous build")
+old_db = r"C:\tb\old.db"
+subprocess.run([sys.argv[2], "run", "--db", old_db, "--", "cmd", "/c", "exit"], capture_output=True, check=True)
+again = subprocess.run([EXE, "run", "--db", old_db, "--", "cmd", "/c", "exit"], capture_output=True, text=True)
+print("exit", again.returncode, again.stderr.strip().splitlines()[-1])
 
 title("5. More than 256 processes")
 many = "import subprocess\nps=[subprocess.Popen('ping -n 6 127.0.0.1',stdout=-3) for _ in range(300)]\n[p.wait() for p in ps]"

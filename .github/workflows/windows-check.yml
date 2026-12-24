@@ -12,7 +12,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   # The PR commit whose published exe is checked.
-  COMMIT: 5da8dc4ca6baad0963c67f76a68ebfb8a86781a4
+  COMMIT: a27292d4eefe07c731aaf669bc44cded59e0bcaa
   EXE: testing-bench-windows-x64.exe
 
 defaults:
@@ -39,7 +39,9 @@ jobs:
       - name: Known workloads
         run: |
           python -m pip install -q zstandard
-          python .github\windows-check\m1.py C:\tb\$env:EXE
+          $h = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          Invoke-WebRequest -UseBasicParsing -Headers $h -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17742158001/zip" -OutFile C:\tb\old.exe
+          python .github\windows-check\m1.py C:\tb\$env:EXE C:\tb\old.exe
 
   m1-as-written:
     runs-on: windows-latest
