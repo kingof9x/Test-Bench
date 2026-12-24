@@ -10,7 +10,7 @@ use std::{
         unix::process::{CommandExt, ExitStatusExt},
     },
     process::{Command, ExitStatus},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use libc::pid_t;
@@ -59,11 +59,13 @@ impl Launcher {
             .filter(|(_, stat)| stat.parent == own_pid())
             .map(|(pid, _)| pid)
             .collect();
+        let started = Instant::now();
         let pid = command.spawn()?.id() as pid_t;
         // SAFETY: takes two integers and returns a new descriptor or -1. The child has not been
         // waited for, so its PID cannot have been reused.
         let fd = check(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32)?;
         Ok(ProcessTree {
+            started,
             pid,
             // SAFETY: a new descriptor that nothing else owns.
             exited: unsafe { OwnedFd::from_raw_fd(fd) },
@@ -78,6 +80,7 @@ impl Launcher {
 }
 
 pub(super) struct ProcessTree {
+    started: Instant,
     pid: pid_t,
     /// A pidfd: readable once the launched program has exited.
     exited: OwnedFd,
@@ -101,6 +104,10 @@ impl ProcessTree {
             Some(_) => TreeSource::Cgroup,
             None => TreeSource::Proc,
         }
+    }
+
+    pub fn started(&self) -> Instant {
+        self.started
     }
 
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
@@ -134,7 +141,10 @@ impl ProcessTree {
 
         let mut total = self.retired;
         for (pid, stat) in &members {
-            total += proc::counters(*pid).unwrap_or_default();
+            if let Some((counters, io_denied)) = proc::counters(*pid) {
+                total += counters;
+                sample.unreadable += u32::from(io_denied);
+            }
             if !stat.is_dead() {
                 sample.processes += 1;
                 sample.resident_bytes += stat.resident_bytes;
@@ -182,7 +192,7 @@ impl ProcessTree {
             code: status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
-            cgroup_peak_bytes: self.group.as_ref().and_then(RunGroup::memory_peak),
+            os_peak_bytes: self.group.as_ref().and_then(RunGroup::memory_peak),
             left_running: left.iter().filter(|(_, stat)| !stat.is_dead()).count() as u32,
         })
     }
@@ -205,8 +215,10 @@ impl ProcessTree {
             if pid == 0 {
                 return Ok(true);
             }
-            if !self.earlier.remove(&pid) {
-                self.retired += proc::counters(pid).unwrap_or_default();
+            if !self.earlier.remove(&pid)
+                && let Some((counters, _)) = proc::counters(pid)
+            {
+                self.retired += counters;
             }
             let mut status = 0;
             // SAFETY: `status` is writable, and `pid` is an exited child of ours.
@@ -234,6 +246,18 @@ impl ProcessTree {
                 proc::descendants(all, own_pid())
             }
         })
+    }
+}
+
+pub(super) struct OwnCpuMeter(Duration);
+
+impl OwnCpuMeter {
+    pub fn start() -> io::Result<Self> {
+        own_cpu_time().map(Self)
+    }
+
+    pub fn elapsed(&self) -> io::Result<Duration> {
+        Ok(own_cpu_time()?.saturating_sub(self.0))
     }
 }
 

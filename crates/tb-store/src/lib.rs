@@ -13,7 +13,8 @@ use tb_core::Run;
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Each entry upgrades the database by one version. Never edit one that has shipped; add another.
-const MIGRATIONS: [&str; 1] = ["CREATE TABLE run (
+const MIGRATIONS: [&str; 2] = [
+    "CREATE TABLE run (
         id INTEGER PRIMARY KEY,
         started_at_ms INTEGER NOT NULL,     -- Unix time
         command TEXT NOT NULL,              -- JSON array
@@ -27,7 +28,9 @@ const MIGRATIONS: [&str; 1] = ["CREATE TABLE run (
         own_cpu_us INTEGER NOT NULL,
         env TEXT NOT NULL,                  -- JSON object
         samples BLOB NOT NULL               -- JSON array, zstd
-    ) STRICT;"];
+    ) STRICT;",
+    "ALTER TABLE run RENAME COLUMN cgroup_peak_bytes TO os_peak_bytes;",
+];
 
 pub struct Store {
     db: Connection,
@@ -61,7 +64,7 @@ impl Store {
         let samples = zstd::encode_all(serde_json::to_vec(&run.samples)?.as_slice(), 0)?;
         self.db.execute(
             "INSERT INTO run (started_at_ms, command, wall_us, program_us, exit_code, source,
-                              sample_hz, cgroup_peak_bytes, left_running, own_cpu_us, env, samples)
+                              sample_hz, os_peak_bytes, left_running, own_cpu_us, env, samples)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 started_at.as_millis() as i64,
@@ -71,7 +74,7 @@ impl Store {
                 run.exit_code,
                 serde_json::to_string(&run.source)?,
                 run.sample_hz,
-                run.cgroup_peak_bytes.map(|bytes| bytes as i64),
+                run.os_peak_bytes.map(|bytes| bytes as i64),
                 run.left_running,
                 run.own_cpu_time.as_micros() as i64,
                 serde_json::to_string(&run.env)?,
@@ -105,8 +108,8 @@ fn read_run(row: &rusqlite::Row) -> Result<Run> {
         source: serde_json::from_str(&text("source")?)?,
         sample_hz: row.get("sample_hz")?,
         samples: serde_json::from_slice(&samples)?,
-        cgroup_peak_bytes: row
-            .get::<_, Option<i64>>("cgroup_peak_bytes")?
+        os_peak_bytes: row
+            .get::<_, Option<i64>>("os_peak_bytes")?
             .map(|bytes| bytes as u64),
         left_running: row.get("left_running")?,
         own_cpu_time: micros("own_cpu_us")?,
@@ -139,7 +142,7 @@ mod tests {
                     ..Sample::default()
                 },
             ],
-            cgroup_peak_bytes: None,
+            os_peak_bytes: Some(3 << 30),
             left_running: 2,
             own_cpu_time: Duration::from_micros(1500),
             env: EnvSnapshot {

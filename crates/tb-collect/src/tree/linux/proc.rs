@@ -86,19 +86,22 @@ pub fn stat(pid: pid_t) -> Option<Stat> {
     Stat::parse(&String::from_utf8_lossy(&bytes))
 }
 
-pub fn counters(pid: pid_t) -> Option<Counters> {
+/// Also returns whether the I/O totals are missing because the process runs as another user.
+pub fn counters(pid: pid_t) -> Option<(Counters, bool)> {
     let stat = stat(pid)?;
-    // Not readable for a process that runs as another user.
-    let io = fs::read_to_string(format!("/proc/{pid}/io")).unwrap_or_default();
+    let io = fs::read_to_string(format!("/proc/{pid}/io"));
+    let denied = matches!(&io, Err(error) if error.kind() == io::ErrorKind::PermissionDenied);
+    let io = io.unwrap_or_default();
     let field = |name| field(&io, name).unwrap_or(0);
-    Some(Counters {
+    let counters = Counters {
         user_us: stat.user_ticks * *CLOCK_TICK_US,
         system_us: stat.system_ticks * *CLOCK_TICK_US,
         read: field("rchar"),
         written: field("wchar"),
         disk_read: field("read_bytes"),
         disk_written: field("write_bytes"),
-    })
+    };
+    Some((counters, denied))
 }
 
 pub fn pss_bytes(pid: pid_t) -> Option<u64> {

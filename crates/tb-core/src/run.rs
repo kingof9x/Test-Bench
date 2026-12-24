@@ -14,6 +14,9 @@ pub struct Sample {
     pub cpu_system_us: u64,
     /// Live processes in the tree.
     pub processes: u32,
+    /// Live processes with a number we were not allowed to read: memory on Windows, I/O on Linux.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreadable: u32,
     /// RSS on Linux, working set on Windows. Memory shared by several processes counts once for
     /// each of them.
     pub resident_bytes: u64,
@@ -31,6 +34,10 @@ pub struct Sample {
     pub disk_read_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_write_bytes: Option<u64>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl Sample {
@@ -76,8 +83,9 @@ pub struct Run {
     pub source: TreeSource,
     pub sample_hz: u32,
     pub samples: Vec<Sample>,
-    /// Highest memory use the cgroup saw, including file cache.
-    pub cgroup_peak_bytes: Option<u64>,
+    /// The memory peak the OS itself kept, which cannot miss a spike between two samples. On Linux
+    /// this is what the cgroup used, including file cache. On Windows it is committed memory.
+    pub os_peak_bytes: Option<u64>,
     /// Processes of the tree that were still running when measuring stopped.
     pub left_running: u32,
     /// CPU time TestIng-bench itself used during the run.

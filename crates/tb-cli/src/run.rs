@@ -111,7 +111,7 @@ fn render(run: &Run) -> String {
         let program = seconds(run.program_time.as_secs_f64());
         row("", format!("{program} until the program itself exited"));
     }
-    row("Exit code", run.exit_code.to_string());
+    row("Exit code", exit_code(run.exit_code));
     let tracked = match run.source {
         TreeSource::Cgroup => "cgroup",
         TreeSource::Proc => "/proc",
@@ -155,7 +155,7 @@ fn render(run: &Run) -> String {
     row(
         "Memory",
         format!(
-            "{} peak, {} average ({resident})",
+            "{} peak, {} average ({resident}, sampled)",
             bytes(summary.resident_peak),
             bytes(summary.resident_average)
         ),
@@ -169,11 +169,13 @@ fn render(run: &Run) -> String {
     if let Some(peak) = summary.private_peak {
         row("", format!("{} peak, private bytes", bytes(peak)));
     }
-    if let Some(peak) = run.cgroup_peak_bytes {
-        row(
-            "",
-            format!("{} peak, with file cache (cgroup)", bytes(peak)),
-        );
+    if let Some(peak) = run.os_peak_bytes {
+        let kind = if run.source == TreeSource::JobObject {
+            "committed memory (Job Object)"
+        } else {
+            "with file cache (cgroup)"
+        };
+        row("", format!("{} exact peak, {kind}", bytes(peak)));
     }
 
     row(
@@ -186,8 +188,14 @@ fn render(run: &Run) -> String {
     );
     if let (Some(read), Some(written)) = (summary.disk_read, summary.disk_write) {
         row(
-            "  from disk",
+            "  on disk",
             format!("{} read, {} written", bytes(read), bytes(written)),
+        );
+    }
+    if let Some(rate) = summary.sample_rate {
+        row(
+            "Sampled",
+            format!("{rate:.1} times a second (asked for {})", run.sample_hz),
         );
     }
     row(
@@ -195,6 +203,17 @@ fn render(run: &Run) -> String {
         format!("{:.2}% of one CPU", 100.0 * summary.own_cpus_used),
     );
 
+    if summary.unreadable_peak > 0 {
+        let (what, why) = if run.source == TreeSource::JobObject {
+            ("memory", "Windows refused access to them")
+        } else {
+            ("I/O", "they run as another user")
+        };
+        out += &format!(
+            "\nWarning: the {what} of up to {} process(es) is missing, because {why}.\n",
+            summary.unreadable_peak
+        );
+    }
     if run.left_running > 0 {
         out += &format!(
             "\nWarning: {} process(es) were still running when measuring stopped. What they did \
@@ -203,6 +222,15 @@ fn render(run: &Run) -> String {
         );
     }
     out
+}
+
+/// Windows crash codes are only recognisable in hex.
+fn exit_code(code: i32) -> String {
+    if code < 0 {
+        format!("{:#010X}", code as u32).replacen("0X", "0x", 1)
+    } else {
+        code.to_string()
+    }
 }
 
 fn seconds(value: f64) -> String {
@@ -239,6 +267,12 @@ mod tests {
     }
 
     #[test]
+    fn crash_codes_are_hex() {
+        assert_eq!(exit_code(3), "3");
+        assert_eq!(exit_code(-1073741510), "0xC000013A");
+    }
+
+    #[test]
     fn summary_reads_well() {
         let sample = |at_us, cpu_user_us, resident_bytes| Sample {
             at_us,
@@ -261,7 +295,7 @@ mod tests {
                 sample(1_000_000, 3_000_000, 3 << 20),
                 sample(2_000_000, 4_000_000, 0),
             ],
-            cgroup_peak_bytes: None,
+            os_peak_bytes: Some(5 << 20),
             left_running: 1,
             own_cpu_time: Duration::from_millis(10),
             env: EnvSnapshot {
@@ -279,9 +313,11 @@ mod tests {
              CPU time        4.00 s (4.00 s user, 0.00 s system)\n\
              CPU average     50.0% of the machine (2.00 of 4 CPUs)\n\
              CPU peak        75.0% of the machine (3.00 of 4 CPUs), busiest second\n\
-             Memory          3.0 MiB peak, 2.0 MiB average (working set)\n\
+             Memory          3.0 MiB peak, 2.0 MiB average (working set, sampled)\n\
              \x20               3.0 MiB peak, private bytes\n\
+             \x20               5.0 MiB exact peak, committed memory (Job Object)\n\
              I/O             0 B read, 0 B written\n\
+             Sampled         0.5 times a second (asked for 1)\n\
              Own overhead    0.50% of one CPU\n\n\
              Warning: 1 process(es) were still running when measuring stopped. What they did \
              after that is not included.\n"

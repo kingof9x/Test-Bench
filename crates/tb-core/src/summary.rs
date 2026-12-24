@@ -22,6 +22,9 @@ pub struct Summary {
     pub pss_peak: Option<u64>,
     pub private_peak: Option<u64>,
     pub processes_peak: u32,
+    pub unreadable_peak: u32,
+    /// Readings per second that were actually taken. `None` for runs under a second.
+    pub sample_rate: Option<f64>,
     pub io_read: u64,
     pub io_write: u64,
     pub disk_read: Option<u64>,
@@ -45,6 +48,10 @@ impl Summary {
             pss_peak: samples.iter().filter_map(|s| s.pss_bytes).max(),
             private_peak: samples.iter().filter_map(|s| s.private_bytes).max(),
             processes_peak: samples.iter().map(|s| s.processes).max().unwrap_or(0),
+            unreadable_peak: samples.iter().map(|s| s.unreadable).max().unwrap_or(0),
+            // The first and last samples mark the start and the end; the rest are readings.
+            sample_rate: (run.wall_time >= Duration::from_secs(1))
+                .then(|| samples.len().saturating_sub(2) as f64 / run.wall_time.as_secs_f64()),
             io_read: last.io_read_bytes,
             io_write: last.io_write_bytes,
             disk_read: last.disk_read_bytes,
@@ -117,7 +124,7 @@ mod tests {
             source: TreeSource::Proc,
             sample_hz: 10,
             samples,
-            cgroup_peak_bytes: None,
+            os_peak_bytes: None,
             left_running: 0,
             own_cpu_time: Duration::from_millis(wall_ms / 100),
             env: EnvSnapshot::default(),

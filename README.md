@@ -29,9 +29,9 @@ Everything after `--` is the program and its arguments. Measuring stops when the
 ### What the numbers mean
 
 - **CPU time** covers every process in the tree, including those that exited between two samples. It comes from a cgroup on Linux and a Job Object on Windows. Without a systemd user session, Linux falls back to adding up `/proc`, which misses processes whose parent ignores their exit.
-- **Memory** is sampled, 10 times a second unless you change `--rate`, so a very short spike can be missed. RSS (Linux) and working set (Windows) count memory shared between processes once for each process. PSS splits shared memory instead. Private bytes are what a process has reserved for itself, in RAM or paged out.
+- **Memory** is sampled, 10 times a second unless you change `--rate`, so a very short spike can be missed. The exact peak comes from the OS and cannot miss one: committed memory on Windows, memory including file cache in the Linux cgroup. RSS (Linux) and working set (Windows) count memory shared between processes once for each process. PSS splits shared memory instead. Private bytes are what a process has reserved for itself, in RAM or paged out.
 - **I/O** is every byte passed through read and write calls, on both systems, whether it came from disk or cache. Linux also shows the part that went to disk.
-- A program started through a service, such as WMI on Windows or a daemon that is already running, is not a child of the launched program and is not measured.
+- A program started through a service, such as WMI on Windows or a daemon that is already running, is not a child of the launched program and is not measured. On Windows, a program that insists on starting a child outside its job is refused with "access denied".
 
 ## Workspace
 

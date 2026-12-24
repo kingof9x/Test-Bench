@@ -3,7 +3,11 @@
 //! On Linux the tree lives in its own cgroup when systemd lets us make one, and is followed through
 //! `/proc` otherwise. On Windows it lives in a Job Object.
 
-use std::{io, process::Command, time::Duration};
+use std::{
+    io,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use tb_core::{Sample, TreeSource};
 
@@ -44,7 +48,8 @@ pub struct ProcessTree(imp::ProcessTree);
 pub struct Exit {
     /// On Linux, 128 plus the signal number when a signal ended the program.
     pub code: i32,
-    pub cgroup_peak_bytes: Option<u64>,
+    /// See `Run::os_peak_bytes`.
+    pub os_peak_bytes: Option<u64>,
     /// Processes of the tree that are still running.
     pub left_running: u32,
 }
@@ -52,6 +57,11 @@ pub struct Exit {
 impl ProcessTree {
     pub fn source(&self) -> TreeSource {
         self.0.source()
+    }
+
+    /// The moment the program was set running.
+    pub fn started(&self) -> Instant {
+        self.0.started()
     }
 
     /// Waits up to `timeout`. Returns whether the launched program has exited.
@@ -76,7 +86,21 @@ impl Collector for ProcessTree {
     }
 }
 
-/// CPU time this process has used so far, not counting its children.
+/// Measures the CPU time this process uses from now on, not counting its children.
+pub struct OwnCpuMeter(imp::OwnCpuMeter);
+
+impl OwnCpuMeter {
+    pub fn start() -> io::Result<Self> {
+        imp::OwnCpuMeter::start().map(Self)
+    }
+
+    pub fn elapsed(&self) -> io::Result<Duration> {
+        self.0.elapsed()
+    }
+}
+
+/// CPU time this process has used so far, not counting its children. On Windows this moves in
+/// steps of 15.6 ms; `OwnCpuMeter` is finer.
 pub fn own_cpu_time() -> io::Result<Duration> {
     imp::own_cpu_time()
 }

@@ -5,12 +5,12 @@ use std::{
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use tb_collect::{
     Collector,
-    tree::{self, Launcher, ProcessTree},
+    tree::{Launcher, OwnCpuMeter, ProcessTree},
 };
 use tb_core::{EnvSnapshot, Run, Sample};
 
@@ -18,6 +18,7 @@ pub const DEFAULT_SAMPLE_HZ: u32 = 10;
 
 /// How often to check whether the rest of the tree has exited, once the launched program has.
 const TREE_POLL: Duration = Duration::from_millis(5);
+const FIRST_READING: Duration = Duration::from_millis(10);
 /// How long the rest of the tree may take before `Options::on_waiting` is called. Helpers often
 /// need a moment to shut down.
 const WAITING_AFTER: Duration = Duration::from_secs(1);
@@ -46,15 +47,17 @@ pub fn run(
         .map(|word| word.to_string_lossy().into_owned())
         .collect();
 
-    let own_cpu_before = tree::own_cpu_time()?;
     let started_at = SystemTime::now();
-    let start = Instant::now();
     let mut tree = launcher.launch(command)?;
+    let start = tree.started();
+    let own_cpu = OwnCpuMeter::start()?;
     let source = tree.source();
 
     let interval = Duration::from_secs(1) / options.sample_hz;
-    let mut samples = vec![take_sample(&mut tree, Duration::ZERO)?];
-    let mut due = interval;
+    // Nothing has been used at time zero. A reading there would only delay noticing that a very
+    // short program has exited.
+    let mut samples = vec![Sample::default()];
+    let mut due = FIRST_READING.min(interval);
     let mut program_time = None;
     let mut told = false;
     let wall_time = loop {
@@ -97,9 +100,9 @@ pub fn run(
         source,
         sample_hz: options.sample_hz,
         samples,
-        cgroup_peak_bytes: exit.cgroup_peak_bytes,
+        os_peak_bytes: exit.os_peak_bytes,
         left_running: exit.left_running,
-        own_cpu_time: tree::own_cpu_time()?.saturating_sub(own_cpu_before),
+        own_cpu_time: own_cpu.elapsed()?,
         env,
     })
 }
