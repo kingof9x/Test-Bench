@@ -73,10 +73,11 @@ jobs:
       - name: As a standard user, not an administrator
         if: always()
         run: |
-          $pw = "Tb1!" + [guid]::NewGuid().ToString("N").Substring(0, 12)
-          net user tbstd $pw /add | Out-Null
+          $pw = ConvertTo-SecureString ("Tb1!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
+          New-LocalUser tbstd -Password $pw | Out-Null
+          Add-LocalGroupMember -Group Users -Member tbstd
           icacls C:\tb /grant "tbstd:(OI)(CI)M" | Out-Null
-          $c = New-Object pscredential "$env:COMPUTERNAME\tbstd", (ConvertTo-SecureString $pw -AsPlainText -Force)
+          $c = New-Object pscredential "$env:COMPUTERNAME\tbstd", $pw
           $p = Start-Process C:\tb\$env:EXE doctor -Credential $c -WorkingDirectory C:\tb -Wait -PassThru -RedirectStandardOutput C:\tb\std.txt -RedirectStandardError C:\tb\std.err
           "exit $($p.ExitCode)"
           Get-Content C:\tb\std.txt, C:\tb\std.err
