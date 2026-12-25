@@ -41,6 +41,7 @@ testing-bench compare "My game"
 | `compare` | Runs an A/B comparison. `--single` measures one variant alone |
 | `results`, `history` | Shows earlier verdicts. `results A --against B` compares two sessions |
 | `report -o FILE` | Saves a comparison as `.html`, `.pdf`, `.csv` or `.json`. PDF needs Edge, Chrome or Chromium |
+| `export`, `import` | Moves sessions between machines or systems in a `.tbrun` file |
 | `mark` | Drops a marker in the running session |
 | `run -- PROGRAM` | Measures one program once |
 
@@ -52,7 +53,7 @@ testing-bench compare "My game"
 ### Windows against Linux on one machine
 
 1. On each system, measure the variant for that system alone.
-2. On one of them, choose Export in History, and import the file on the other.
+2. On one of them, choose Export in History (or `testing-bench export`), and import the file on the other.
 3. Tick both sessions in History and compare.
 
 It warns when the hardware is not the same. Workloads that came from a file show their commands and ask before they run the first time.

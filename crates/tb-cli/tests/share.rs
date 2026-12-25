@@ -1,4 +1,4 @@
-//! Markers from another terminal.
+//! Sharing results between machines, and markers.
 
 use std::{path::Path, process::Command, thread, time::Duration};
 
@@ -14,6 +14,72 @@ fn run(data: &Path, args: &[&str]) -> String {
     let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{args:?}: {text}");
     text.into_owned()
+}
+
+/// A workload "Short" with one variant per software version.
+fn library(data: &Path) {
+    run(data, &["workload", "add", "Short"]);
+    for version in ["1.9", "1.10"] {
+        let command = format!("echo {version}");
+        run(
+            data,
+            &[
+                "workload",
+                "add-variant",
+                "Short",
+                version,
+                "--command",
+                &command,
+                "--software-version",
+                version,
+            ],
+        );
+    }
+}
+
+#[test]
+fn sessions_travel_between_machines() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (here, there) = (here.path(), there.path());
+    library(here);
+    for variant in ["1.10", "1.9"] {
+        run(
+            here,
+            &[
+                "compare",
+                "Short",
+                "-a",
+                variant,
+                "--single",
+                "--cooldown",
+                "0",
+                "--runs",
+                "3",
+                "--warmup",
+                "0",
+            ],
+        );
+    }
+    let history = run(here, &["history"]);
+    let ids: Vec<&str> = history
+        .lines()
+        .skip(1)
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    let [newest, oldest] = ids[..] else {
+        panic!("{history}")
+    };
+
+    let file = here.join("both.tbrun");
+    let file = file.to_str().unwrap();
+    run(here, &["export", oldest, newest, "-o", file]);
+    let imported = run(there, &["import", file]);
+    assert_eq!(imported.matches("same hardware").count(), 2, "{imported}");
+    let results = run(there, &["results", oldest, "--against", newest]);
+    assert!(
+        results.contains("A  1.10") && results.contains("B  1.9"),
+        "{results}"
+    );
 }
 
 #[test]

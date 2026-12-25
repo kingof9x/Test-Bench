@@ -45,6 +45,10 @@ enum Command {
     Report(results::ReportArgs),
     /// List every session
     History,
+    /// Save sessions to a .tbrun file, to compare them on another machine or system
+    Export(share::ExportArgs),
+    /// Add the sessions of a .tbrun file to the results here
+    Import { file: PathBuf },
     /// Drop a marker in the session that is running now. Bind a key to this on Linux
     Mark {
         #[arg(default_value = "")]
@@ -104,6 +108,8 @@ fn execute(cli: Cli) -> Result<i32> {
         Command::Results(args) => results::results(&open()?, &args).map(|()| 0),
         Command::Report(args) => results::report(&open()?, &args).map(|()| 0),
         Command::History => results::history(&open()?).map(|()| 0),
+        Command::Export(args) => share::export(&open()?, &args).map(|()| 0),
+        Command::Import { file } => share::import(&open()?, &file).map(|()| 0),
         Command::Mark { label } => share::mark(&label).map(|()| 0),
         Command::Session(args) => session::session(&open()?, &args),
     }
