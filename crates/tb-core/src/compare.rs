@@ -183,13 +183,25 @@ impl MetricComparison {
         self.verdict.text(self.metric)
     }
 
-    /// The second check disagrees with a verdict that claims a difference.
+    /// The second check disagrees with a verdict that claims a difference. With very few runs it
+    /// can't agree with anything, and then it doesn't count.
     pub fn second_check_disagrees(&self) -> bool {
         matches!(
             self.verdict,
             Verdict::BBetter | Verdict::BWorse | Verdict::BHigher | Verdict::BLower
         ) && self.mann_whitney_p.is_some_and(|p| p > 0.05)
+            && self
+                .a
+                .as_ref()
+                .zip(self.b.as_ref())
+                .is_some_and(|(a, b)| smallest_p(a.n, b.n) <= 0.05)
     }
+}
+
+/// What the Mann-Whitney test gives when every run of one side beats every run of the other.
+fn smallest_p(a: usize, b: usize) -> f64 {
+    let orders = (1..=a).fold(1.0, |n, i| n * (b + i) as f64 / i as f64);
+    2.0 / orders
 }
 
 fn signed_pct(p: f64) -> String {
@@ -539,6 +551,13 @@ mod tests {
 
     fn verdict(m: Metric, a: &[f64], b: &[f64]) -> Verdict {
         compare_metric(m, m.higher_is_better(), a, b).verdict
+    }
+
+    #[test]
+    fn the_second_check_needs_enough_runs() {
+        assert!((smallest_p(3, 3) - 0.1).abs() < 1e-9);
+        assert!((smallest_p(4, 4) - 2.0 / 70.0).abs() < 1e-9);
+        assert!((smallest_p(5, 5) - 2.0 / 252.0).abs() < 1e-9);
     }
 
     #[test]
