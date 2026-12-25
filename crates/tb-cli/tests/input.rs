@@ -54,9 +54,10 @@ fn a_scripted_key_reaches_the_tested_window() {
         "--cooldown",
         "0",
     ]);
+    eprintln!("{text}");
     // Without the key press it would stay open for 20 s.
     let after = text.split("Wall-clock time ").nth(1).expect(&text);
-    let seconds: f64 = after.split(' ').next().unwrap().parse().unwrap();
+    let seconds: f64 = after.split_whitespace().next().unwrap().parse().unwrap();
     assert!((1.9..10.0).contains(&seconds), "{text}");
     assert!(!text.contains("was not sent"), "{text}");
 }
