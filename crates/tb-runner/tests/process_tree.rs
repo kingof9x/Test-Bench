@@ -140,7 +140,9 @@ fn keeps_measuring_after_a_launcher_exits() {
     let run = run("abandon", false);
     assert_includes_worker(&run);
     assert!(run.program_time < BURN);
-    assert!(run.wall_time >= BURN);
+    // The worker stops by CPU time, which Windows counts in steps of 15.6 ms. It can reach BURN
+    // that much early.
+    assert!(run.wall_time >= BURN - Duration::from_millis(32));
 }
 
 #[test]
