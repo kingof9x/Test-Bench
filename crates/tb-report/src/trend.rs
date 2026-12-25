@@ -2,7 +2,10 @@
 
 use crate::page::{esc, page, put, runs_text, sd_text, today};
 use crate::{TrendPoint, chart};
-use tb_core::{Metric, MetricComparison, ThroughputRule, Verdict, compare_metric, stats};
+use chrono::{DateTime, Utc};
+use tb_core::{
+    Metric, MetricComparison, RunMeta, Session, ThroughputRule, Verdict, compare_metric, stats,
+};
 
 /// The metrics worth a chart, most important first.
 const SHOWN: [Metric; 9] = [
@@ -72,6 +75,108 @@ fn change_cell(label: &str, c: Option<MetricComparison>) -> String {
         "<td class=\"num\" data-l=\"{label}\">{}<small><span class=\"verdict {class}\">{text}</span></small></td>",
         esc(&c.delta_text())
     )
+}
+
+/// What goes into the progress-over-time view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrendFilter<'a> {
+    pub workload: &'a str,
+    /// Only sessions of the machine with this fingerprint hash.
+    pub fingerprint: Option<&'a str>,
+    /// Only the variant with this name.
+    pub variant: Option<&'a str>,
+    /// One point per software version instead of one per session.
+    pub by_version: bool,
+}
+
+/// One point per session and variant, oldest first; or one per software version, lowest first.
+pub fn trend_points<'a>(
+    sessions: impl IntoIterator<Item = (&'a Session, &'a [RunMeta])>,
+    filter: &TrendFilter<'_>,
+    date: impl Fn(DateTime<Utc>) -> String,
+) -> Vec<TrendPoint> {
+    let mut entries: Vec<_> = sessions
+        .into_iter()
+        .filter(|(session, _)| session.workload_id == filter.workload)
+        .filter(|(session, _)| {
+            filter
+                .fingerprint
+                .is_none_or(|hash| session.fingerprint.hash == hash)
+        })
+        .collect();
+    entries.sort_by_key(|(session, _)| session.started_at);
+    let mut points: Vec<TrendPoint> = Vec::new();
+    for (session, runs) in entries {
+        for id in std::iter::once(&session.variant_a).chain(&session.variant_b) {
+            let variant = session.workload.variant(id);
+            let name = variant.map_or(id.as_str(), |v| v.name.as_str());
+            if filter.variant.is_some_and(|wanted| wanted != name) {
+                continue;
+            }
+            let version = variant.and_then(|v| v.software_version.as_deref());
+            if filter.by_version && version.is_none() {
+                continue;
+            }
+            let runs = || runs.iter().filter(|r| r.variant_id == *id && r.usable());
+            let values: Vec<(Metric, Vec<f64>)> = Metric::ALL
+                .into_iter()
+                .map(|m| (m, runs().filter_map(|run| run.metrics.get(m)).collect()))
+                .filter(|(_, values): &(_, Vec<f64>)| !values.is_empty())
+                .collect();
+            if values.is_empty() {
+                continue;
+            }
+            let label = version.unwrap_or(name);
+            let same = points
+                .iter_mut()
+                .find(|p| filter.by_version && p.label == label);
+            if let Some(point) = same {
+                point.date = date(session.started_at);
+                for (metric, more) in values {
+                    match point.values.iter_mut().find(|(m, _)| *m == metric) {
+                        Some((_, all)) => all.extend(more),
+                        None => point.values.push((metric, more)),
+                    }
+                }
+            } else {
+                points.push(TrendPoint {
+                    label: label.to_owned(),
+                    date: date(session.started_at),
+                    values,
+                });
+            }
+        }
+    }
+    if filter.by_version {
+        points.sort_by_key(|point| version_key(&point.label));
+    }
+    points
+}
+
+/// Orders versions by their numbers, so 4.10 comes after 4.9.
+pub fn version_key(version: &str) -> Vec<(u64, String)> {
+    let mut parts: Vec<(u64, String)> = Vec::new();
+    let mut last = None;
+    for c in version.to_lowercase().chars() {
+        let kind = c.is_ascii_digit();
+        if !c.is_ascii_alphanumeric() {
+            last = None;
+            continue;
+        }
+        if last != Some(kind) {
+            // Letters such as "beta" sort before a number, so 2.0-beta comes before 2.0.1.
+            parts.push((0, String::new()));
+        }
+        last = Some(kind);
+        if let Some(part) = parts.last_mut() {
+            if let Some(digit) = c.to_digit(10) {
+                part.0 = part.0.saturating_mul(10).saturating_add(digit.into());
+            } else {
+                part.1.push(c);
+            }
+        }
+    }
+    parts
 }
 
 /// How a workload's results developed over several versions. `rule` says what its throughput means.

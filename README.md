@@ -8,27 +8,18 @@ It is built to compare:
 - two runtimes on Linux, such as Proton versions, Wine or DXVK versions
 - native Windows against Proton or Wine on Linux, on one dual-boot machine
 
-## Status
+## Getting started
 
-Early. These commands work so far.
+Download the zip file (Windows) or tar.gz file (Linux), unpack the whole folder and keep the files together.
 
-`doctor` shows the OS, CPU and GPU of the machine it runs on:
+- **App:** start `testing-bench-gui`. "Add the demo workload" in the Library gives you something to compare straight away. `testing-bench-gui --demo` shows made-up results without measuring anything.
+- **Command line:** everything the app does also works with `testing-bench`. `testing-bench doctor` shows what is detected and what is missing.
 
-```
-testing-bench doctor
-```
+The Windows files are not signed, so SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
 
-`run` launches a program and measures CPU, memory and I/O for the whole process tree:
+### From the command line
 
-```
-testing-bench run -- 7z b
-```
-
-Everything after `--` is the program and its arguments. Measuring stops when the program and every process it started have exited; `--stop-at-exit` stops when the program itself exits. Each run is saved to an SQLite database: `~/.local/share/testing-bench/runs.db` on Linux, `%LOCALAPPDATA%\testing-bench\runs.db` on Windows.
-
-### Comparing two things
-
-The quickest way is two command lines:
+The quickest comparison is two command lines:
 
 ```
 testing-bench compare --cmd-a "7z b 1 -mmt1" --cmd-b "7z b 1 -mmt2" --cooldown 5 --report result.html
@@ -37,13 +28,41 @@ testing-bench compare --cmd-a "7z b 1 -mmt1" --cmd-b "7z b 1 -mmt2" --cooldown 5
 For anything you test more than once, add it to the library:
 
 ```
-testing-bench workload add --help
-testing-bench workload add-variant --help
-testing-bench workload list
-testing-bench compare "My workload"
+testing-bench workload add "My game" --frames --seconds 60
+testing-bench workload add-variant "My game" "Old version" --exe "C:\Games\old\game.exe"
+testing-bench workload add-variant "My game" "New version" --exe "C:\Games\new\game.exe"
+testing-bench compare "My game"
 ```
 
-By default each variant gets one warmup run that is thrown away and five measured runs, in the order A B B A, with up to 60 seconds of cooldown between runs. `history` lists all sessions, `results` shows one again, and `report -o file` saves it as `.html`, `.pdf`, `.csv` or `.json`. PDF needs Edge, Chrome or Chromium.
+| Command | What it does |
+| --- | --- |
+| `doctor` | Shows the machine, the sensors and what is missing |
+| `workload` | Manages the library |
+| `compare` | Runs an A/B comparison. `--single` measures one variant alone |
+| `results`, `history` | Shows earlier verdicts. `results A --against B` compares two sessions |
+| `report -o FILE` | Saves a comparison as `.html`, `.pdf`, `.csv` or `.json`. PDF needs Edge, Chrome or Chromium |
+| `trend WORKLOAD` | Shows progress over time, or over versions with `--by-version` |
+| `export`, `import` | Moves sessions between machines or systems in a `.tbrun` file |
+| `mark` | Drops a marker in the running session |
+| `run -- PROGRAM` | Measures one program once |
+| `diagnostics` | Collects the logs in a zip file |
+
+### Frame times and FPS
+
+- **Windows** uses PresentMon, which is in the `tools` folder. It needs an account in the Performance Log Users group, or administrator rights. `doctor` says how to fix that.
+- **Linux** uses MangoHud, which you install yourself. For Steam games, set the game's launch options to what `testing-bench` prints when frames are missing. MangoHud starts logging about a second after the window opens, so "load to first frame" is that much too long there.
+
+### Windows against Linux on one machine
+
+1. On each system, measure the variant for that system alone.
+2. On one of them, choose Export in History (or `testing-bench export`), and import the file on the other.
+3. Tick both sessions in History and compare.
+
+It warns when the hardware is not the same. Workloads that came from a file show their commands and ask before they run the first time.
+
+### Markers and scripted input
+
+Ctrl+Alt+M drops a marker while a game has the focus. On Linux, bind a key to `testing-bench mark` in your desktop's settings. A workload can be set to count only the part between two markers. It can also press keys, type and click at fixed times to reach the scene you want; on Windows it only does that while the tested program is in front.
 
 ### How it decides
 
@@ -57,11 +76,15 @@ By default each variant gets one warmup run that is thrown away and five measure
 
 Every command writes a log to `%LOCALAPPDATA%\testing-bench\logs` on Windows and `~/.local/share/testing-bench/logs` on Linux. Set `TESTING_BENCH_LOG=debug` for more detail.
 
+**Help & diagnostics > Save diagnostics** in the app, or `testing-bench diagnostics`, puts the logs and machine details in one zip file. It contains file paths and program names, so look through it before sharing it.
+
 ### What the numbers mean
 
 - **CPU time** covers every process in the tree, including those that exited between two samples. It comes from a cgroup on Linux and a Job Object on Windows. Without a systemd user session, Linux falls back to adding up `/proc`, which misses processes whose parent ignores their exit.
 - **Memory** is sampled, 10 times a second unless you change `--rate`, so a very short spike can be missed. The exact peak comes from the OS and cannot miss one: committed memory on Windows, memory including file cache in the Linux cgroup. RSS (Linux) and working set (Windows) count memory shared between processes once for each process. PSS splits shared memory instead. Private bytes are what a process has reserved for itself, in RAM or paged out.
 - **I/O** is every byte passed through read and write calls, on both systems, whether it came from disk or cache. Linux also shows the part that went to disk.
+- **Frame times** are the time between two presented frames. Average FPS is frames divided by time. The 1% low is the average FPS over the slowest 1% of frames. A stutter is a frame longer than twice the rolling median.
+- **GPU use and memory** are for the tested program where the system can tell. **Power and temperature** are for the whole chip or card. An integrated GPU has no power reading of its own, because it shares one with the CPU.
 - A program started through a service, such as WMI on Windows or a daemon that is already running, is not a child of the launched program and is not measured. On Windows, a program that insists on starting a child outside its job is refused with "access denied".
 
 ## Workspace

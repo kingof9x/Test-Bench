@@ -1,6 +1,8 @@
 //! Launchers, interleaved scheduling, warmup, cooldown and markers.
 
 pub mod engine;
+pub mod hotkey;
+pub mod input;
 pub mod launch;
 pub mod plan;
 pub mod session;

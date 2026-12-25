@@ -16,6 +16,9 @@ pub struct Args {
     /// Draw on the CPU, as on a PC without a graphics card.
     #[arg(long)]
     pub software: bool,
+    /// Take the keyboard, to test scripted input. Esc closes the window.
+    #[arg(long)]
+    pub focus: bool,
 }
 
 #[cfg(not(windows))]
@@ -82,11 +85,15 @@ mod window {
                     SetWaitableTimer, TIMER_ALL_ACCESS, WaitForSingleObject,
                 },
             },
-            UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-                PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, ShowWindow,
-                SystemParametersInfoW, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP,
+            UI::{
+                Input::KeyboardAndMouse::VK_ESCAPE,
+                WindowsAndMessaging::{
+                    CreateWindowExW, DefWindowProcW, DispatchMessageW, MSG, PM_REMOVE,
+                    PeekMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA, SW_SHOW,
+                    SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+                    WM_DESTROY, WM_KEYDOWN, WM_QUIT, WNDCLASSEXW, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                },
             },
         },
         core::{Result, w},
@@ -106,7 +113,7 @@ mod window {
 
     pub fn present_frames(args: &Args) -> Result<u64> {
         let started = Instant::now();
-        let screen = Screen::open(args.software)?;
+        let screen = Screen::open(args)?;
         let timer = Timer::new();
         let load = Duration::from_secs_f64(args.load_seconds);
         if !timer.wait_until(started + load) {
@@ -147,9 +154,9 @@ mod window {
     }
 
     impl Screen {
-        fn open(software: bool) -> Result<Self> {
-            let window = open_window()?;
-            let (device, context) = open_device(software)?;
+        fn open(args: &Args) -> Result<Self> {
+            let window = open_window(args.focus)?;
+            let (device, context) = open_device(args.software)?;
 
             // SAFETY: Creates a COM object and takes no pointers.
             let factory: IDXGIFactory5 =
@@ -250,8 +257,8 @@ mod window {
         })
     }
 
-    /// A small window in the bottom right corner that never takes the keyboard.
-    fn open_window() -> Result<HWND> {
+    /// A small window in the bottom right corner. It only takes the keyboard when asked to.
+    fn open_window(focus: bool) -> Result<HWND> {
         let class = w!("TestIng-bench test window");
         let mut area = RECT::default();
         // SAFETY: The rectangle is what SPI_GETWORKAREA writes to. If it fails the window ends up
@@ -276,7 +283,11 @@ mod window {
                 ..Default::default()
             });
             let window = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                if focus {
+                    WS_EX_TOPMOST
+                } else {
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                },
                 class,
                 class,
                 WS_POPUP,
@@ -289,7 +300,10 @@ mod window {
                 Some(instance),
                 None,
             )?;
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(window, if focus { SW_SHOW } else { SW_SHOWNOACTIVATE });
+            if focus {
+                let _ = SetForegroundWindow(window);
+            }
             Ok(window)
         }
     }
@@ -298,6 +312,11 @@ mod window {
         // SAFETY: Called by Windows with a valid message for this window.
         unsafe {
             if message == WM_DESTROY {
+                PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            if message == WM_KEYDOWN && w.0 == usize::from(VK_ESCAPE.0) {
+                println!("escape was pressed");
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
