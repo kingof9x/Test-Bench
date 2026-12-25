@@ -28,6 +28,7 @@ use tb_frames::{CaptureRequest, FrameCapture};
 use tracing::{debug, info, warn};
 
 use crate::{
+    input::{self, Player},
     launch::{self, Recipe, Scheduling},
     plan::plan,
     session::{Event, PlannedRun, SessionRequest},
@@ -137,6 +138,8 @@ impl Engine<'_> {
         if request.protocol.measured_runs == 0 {
             bail!("at least one measured run is needed");
         }
+
+        input::check(&workload.input_script)?;
 
         let plan = plan(&request.protocol, a, b);
         let mut session = Session {
@@ -317,6 +320,12 @@ impl Engine<'_> {
                 }
             }
         }
+        let player = match workload.input_script.as_slice() {
+            [] => None,
+            script => {
+                Some(Player::new(script, files).context("could not prepare the scripted input")?)
+            }
+        };
         self.control.take_markers();
 
         let output_file = files.join("output.txt");
@@ -336,16 +345,26 @@ impl Engine<'_> {
             capture.launched_at(origin);
         }
 
-        let recording = self.record(
-            &mut tree,
-            origin,
-            attached_late,
-            workload,
-            session.protocol.sample_hz,
-            &own_cpu,
-            sensors,
-            &mut capture,
-        );
+        let shared = input::Shared::default();
+        let (recording, input_problems) = thread::scope(|scope| {
+            let playing =
+                player.map(|player| scope.spawn(|| player.play(origin, self.control, &shared)));
+            let recording = self.record(
+                &mut tree,
+                origin,
+                attached_late,
+                workload,
+                session.protocol.sample_hz,
+                &own_cpu,
+                sensors,
+                &mut capture,
+                &shared.pids,
+            );
+            shared.done.store(true, Ordering::Relaxed);
+            let problems = playing.map(|thread| thread.join().unwrap_or_default());
+            (recording, problems.unwrap_or_default())
+        });
+        warnings.extend(input_problems);
         // Whatever happened, don't leave the program running, unless it was the user who opened it.
         let ended_by_us = !matches!(&recording, Ok(r) if r.end == End::Exited);
         let mut stop_problem = None;
@@ -532,6 +551,7 @@ impl Engine<'_> {
         own_cpu: &OwnCpuMeter,
         sensors: &mut Sensors,
         capture: &mut Option<Box<dyn FrameCapture>>,
+        shared_pids: &Mutex<Vec<u32>>,
     ) -> Result<Recording> {
         let interval = Duration::from_secs_f64(1.0 / sample_hz);
         let limit = match workload.stop {
@@ -602,6 +622,10 @@ impl Engine<'_> {
             let mut sample = take_sample(tree, now, base.as_ref(), own_cpu)?;
             let pids = tree.pids().unwrap_or_default();
             sensors.read(&pids, &mut sample);
+            shared_pids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone_from(&pids);
             if let Some(capture) = capture {
                 frames.extend(capture.poll(&pids));
             }
