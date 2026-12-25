@@ -1,0 +1,222 @@
+name: Build and release
+
+on:
+  pull_request:
+  # Fills the build cache that pull requests read.
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version: next = last release + 1, or type one (0.1). Empty = test build only"
+        default: next
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  pr-building:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/pr-test-builds.yml
+    with:
+      state: building
+
+  version:
+    name: Pick version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      release: ${{ steps.pick.outputs.release }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.version }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          release=false
+          if [ "$EVENT" = pull_request ]; then
+            version="PR $PR test build (${SHA::7})"
+          elif [ -z "$REQUESTED" ]; then
+            version="test build (${SHA::7})"
+          else
+            release=true
+            version="${REQUESTED#v}"
+            if [ "$version" = next ]; then
+              last=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+              if [ -z "$last" ]; then
+                echo "::error::There is no release yet, so 'next' has nothing to count from. Type a version such as 0.1."
+                exit 1
+              fi
+              last="${last#v}"
+              version="${last%.*}.$(( ${last##*.} + 1 ))"
+            fi
+            if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+              echo "::error::'$version' is not a version. Use numbers and dots, such as 0.1 or 0.1.2."
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and test (${{ matrix.name }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            binary: testing-bench.exe
+            download: testing-bench-windows-x64.zip
+          - name: Linux
+            os: ubuntu-latest
+            binary: testing-bench
+            download: testing-bench-linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      # Debug info is most of a debug build's link time and size.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # Test builds report their own CPU overhead, so they should not be slowed down.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+      TESTING_BENCH_VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.release == 'true' && 'release' || 'debug' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Records frame times on Windows. Pinned, so a changed file stops the build. The tests don't
+      # use it here: PresentMon sees no frames on these servers, so run them on a real PC.
+      - name: Get PresentMon
+        if: runner.os == 'Windows'
+        run: |
+          base=https://github.com/GameTechDev/PresentMon
+          mkdir -p tools
+          curl -sSfL --retry 3 -o tools/PresentMon-2.6.1-x64.exe "$base/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe"
+          curl -sSfL --retry 3 -o tools/PresentMon-LICENSE.txt https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.6.1/LICENSE.txt
+          echo "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a *tools/PresentMon-2.6.1-x64.exe" | sha256sum --check
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --locked -p tb-cli -p tb-testapp ${{ env.PROFILE == 'release' && '--release' || '' }}
+      - name: Run doctor
+        run: ./target/$PROFILE/${{ matrix.binary }} doctor
+      # A user session is what a desktop has, and what lets systemd give each run its own cgroup.
+      - name: Start a systemd user session
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: Test process trees in a cgroup
+        if: runner.os == 'Linux'
+        env:
+          TESTING_BENCH_EXPECT_CGROUP: "1"
+        run: |
+          timeout 30 bash -c 'until busctl --user status > /dev/null 2>&1; do sleep 0.5; done'
+          cargo test --locked -p tb-runner --test process_tree -- --nocapture
+          cargo test --locked -p tb-collect --test tree -- --nocapture
+          cargo test --locked -p tb-cli --test session -- --nocapture
+          cargo test --locked -p tb-runner --lib input -- --nocapture
+      - name: Measure 7-Zip
+        run: ./target/$PROFILE/${{ matrix.binary }} run --db runs.db -- 7z b 1 > 7z.log
+      - name: Compare two programs
+        run: |
+          PATH="$PWD/target/$PROFILE:$PATH"
+          testing-bench compare --db compare.db --cooldown 0 --runs 3 \
+            --cmd-a "tb-testapp load --work 50" --cmd-b "tb-testapp load --work 150" | tee compare.log
+          grep "B is slower" compare.log
+      # Nobody is typing on a build server, so this is where real key presses are tested.
+      - name: Test scripted input
+        if: runner.os == 'Windows'
+        env:
+          TESTING_BENCH_LIVE_INPUT: "1"
+        run: |
+          PATH="$PWD/target/$PROFILE:$PATH" cargo test --locked -p tb-cli --test input -- --nocapture
+      - name: Pack the download
+        run: |
+          mkdir -p dist pack/TestIng-bench
+          cp README.md pack/TestIng-bench/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/$PROFILE/{testing-bench,tb-testapp}.exe pack/TestIng-bench/
+            cp -r tools pack/TestIng-bench/
+            (cd pack && 7z a -bso0 "../dist/${{ matrix.download }}" TestIng-bench)
+          else
+            cp target/$PROFILE/{testing-bench,tb-testapp} pack/TestIng-bench/
+            tar -C pack -czf "dist/${{ matrix.download }}" TestIng-bench
+          fi
+      # The packed copy has to work by itself, away from the build folder.
+      - name: Try the packed copy
+        run: |
+          cp -r pack/TestIng-bench "$RUNNER_TEMP/packed"
+          cd "$RUNNER_TEMP/packed"
+          ./${{ matrix.binary }} doctor | tee doctor.txt
+          [ "$RUNNER_OS" != Windows ] || grep -E "OK +PresentMon" doctor.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ matrix.download }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  # The one check to make required: it only passes when every platform did.
+  build-passed:
+    name: Build passed
+    if: always()
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.version.result }} ${{ needs.build.result }}" = "success success"
+
+  pr-done:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [pr-building, build-passed]
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/pr-test-builds.yml
+    with:
+      state: ${{ needs.build-passed.result == 'success' && 'passed' || 'failed' }}
+
+  release:
+    name: Publish release
+    if: needs.version.outputs.release == 'true'
+    needs: [version, build, build-passed]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "TestIng-bench $VERSION" --generate-notes
