@@ -389,7 +389,7 @@ pub fn summarize(
                 weight += held;
             }
         }
-        (weight > 0.0).then(|| sum / weight)
+        (weight > 0.0).then_some(sum / weight)
     };
     let peak =
         |get: &dyn Fn(&Sample) -> Option<f64>| inside.iter().filter_map(get).max_by(f64::total_cmp);
