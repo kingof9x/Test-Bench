@@ -3,7 +3,8 @@ name = "tb-store"
 description = "SQLite storage and .tbrun bundles for TestIng-bench"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# std file locks need 1.89, one more than the rest of the workspace.
+rust-version = "1.89"
 repository.workspace = true
 publish.workspace = true
 
@@ -11,10 +12,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
-serde_json.workspace = true
+serde.workspace = true
+# Without float_roundtrip a number read back can differ in its last digit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tb-core.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

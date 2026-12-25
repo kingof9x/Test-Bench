@@ -1,3 +1,5 @@
+mod attached;
+
 use std::{
     ffi::c_void,
     io,
@@ -11,30 +13,48 @@ use std::{
 
 use tb_core::{Sample, TreeSource};
 use windows::Win32::{
-    Foundation::{ERROR_MORE_DATA, FILETIME, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
+    Foundation::{
+        ERROR_MORE_DATA, FILETIME, HANDLE, HWND, LPARAM, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+    },
     System::{
         Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
         },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW,
             JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOBOBJECTINFOCLASS, JobObjectBasicAndIoAccountingInformation,
             JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject,
+            QueryInformationJobObject, TerminateJobObject,
         },
         ProcessStatus::{
             GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
         },
+        SystemInformation::GetSystemTimePreciseAsFileTime,
         Threading::{
             CREATE_SUSPENDED, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW,
             GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
-            PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, SetWaitableTimer,
+            PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ResumeThread, SetWaitableTimer,
             THREAD_SUSPEND_RESUME, TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject,
         },
         WindowsProgramming::QueryProcessCycleTime,
     },
+    UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    },
 };
+use windows::core::{BOOL, PWSTR};
+
+use super::{
+    meter::{Reading, UseMeter},
+    names,
+};
+pub(super) use attached::{AttachedTree, candidates};
+
+/// How long to wait for processes that have been ended to be gone.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) struct Launcher;
 
@@ -149,37 +169,47 @@ impl ProcessTree {
     }
 
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        if let Some(timer) = &self.timer {
-            // Negative means from now, in units of 100 ns. Zero would mean a date long past.
-            let due = -i64::try_from(timeout.as_nanos() / 100)
-                .unwrap_or(i64::MAX)
-                .max(1);
-            let handles = [raw(&self.child), raw(timer)];
-            // SAFETY: both handles are open, and `due` is only read during the call.
-            let result = unsafe {
-                SetWaitableTimer(raw(timer), &due, 0, None, None, false)?;
-                WaitForMultipleObjects(&handles, false, INFINITE)
-            };
-            // When both are signalled, the lower index is reported.
-            return match result {
-                WAIT_OBJECT_0 => Ok(true),
-                WAIT_FAILED => Err(io::Error::last_os_error()),
-                _ => Ok(false),
-            };
-        }
-        // Round up: a wait that returns early would only be repeated.
-        let millis = timeout.as_nanos().div_ceil(1_000_000);
-        let millis = u32::try_from(millis).unwrap_or(u32::MAX - 1);
-        // SAFETY: the process handle stays open as long as `child`.
-        match unsafe { WaitForSingleObject(raw(&self.child), millis) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_FAILED => Err(io::Error::last_os_error()),
-            _ => Ok(false),
-        }
+        wait_for(raw(&self.child), self.timer.as_ref(), timeout)
     }
 
     pub fn is_empty(&mut self) -> io::Result<bool> {
         Ok(self.accounting()?.BasicInfo.ActiveProcesses == 0)
+    }
+
+    pub fn pids(&mut self) -> io::Result<Vec<u32>> {
+        Ok(self.process_ids()?)
+    }
+
+    pub fn readings(&mut self, meter: &UseMeter) -> io::Result<Vec<Reading>> {
+        let pids = self.process_ids()?.into_iter();
+        // One that has exited since, or that we may not open, is left out.
+        Ok(pids
+            .filter_map(|pid| {
+                let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+                reading(pid, &process, meter).ok()
+            })
+            .collect())
+    }
+
+    pub fn ask_to_close(&mut self) -> io::Result<usize> {
+        Ok(post_close(&self.process_ids()?))
+    }
+
+    pub fn kill(&mut self) -> io::Result<()> {
+        // The job forgets a process slightly before it is really gone, and until then it may keep
+        // files in use. So wait for the processes themselves too.
+        let pids = self.process_ids()?.into_iter();
+        let processes: Vec<_> = pids
+            .filter_map(|pid| open(pid, PROCESS_SYNCHRONIZE).ok())
+            .collect();
+        // SAFETY: the job handle is open and is ours, so it allows this.
+        unsafe { TerminateJobObject(raw(&self.job), 1)? };
+        let deadline = Instant::now() + EXIT_TIMEOUT;
+        for process in &processes {
+            let left = deadline.saturating_duration_since(Instant::now());
+            wait_for(raw(process), None, left)?;
+        }
+        Ok(())
     }
 
     pub fn collect(&mut self, sample: &mut Sample) -> io::Result<()> {
@@ -188,12 +218,13 @@ impl ProcessTree {
         sample.cpu_user_us = basic.TotalUserTime as u64 / 10;
         sample.cpu_system_us = basic.TotalKernelTime as u64 / 10;
         sample.processes = basic.ActiveProcesses;
+        sample.page_faults = Some(basic.TotalPageFaultCount.into());
         sample.io_read_bytes = accounting.IoInfo.ReadTransferCount;
         sample.io_write_bytes = accounting.IoInfo.WriteTransferCount;
 
         let mut private_bytes = 0;
         for pid in self.process_ids()? {
-            match memory_of(pid) {
+            match open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| memory(&p)) {
                 Ok(memory) => {
                     sample.resident_bytes += memory.WorkingSetSize as u64;
                     private_bytes += memory.PrivateUsage as u64;
@@ -284,18 +315,181 @@ impl ProcessTree {
     }
 }
 
-fn memory_of(pid: u32) -> windows::core::Result<PROCESS_MEMORY_COUNTERS_EX> {
-    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
-    // SAFETY: the process handle is ours to close, and the EX struct starts with the plain one.
+/// Waits up to `timeout` for a process to exit, with the exact timer if there is one.
+fn wait_for(process: HANDLE, timer: Option<&OwnedHandle>, timeout: Duration) -> io::Result<bool> {
+    if let Some(timer) = timer {
+        // Negative means from now, in units of 100 ns. Zero would mean a date long past.
+        let due = -i64::try_from(timeout.as_nanos() / 100)
+            .unwrap_or(i64::MAX)
+            .max(1);
+        let handles = [process, raw(timer)];
+        // SAFETY: both handles are open, and `due` is only read during the call.
+        let result = unsafe {
+            SetWaitableTimer(raw(timer), &due, 0, None, None, false)?;
+            WaitForMultipleObjects(&handles, false, INFINITE)
+        };
+        // When both are signalled, the lower index is reported.
+        return match result {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            _ => Ok(false),
+        };
+    }
+    // Round up: a wait that returns early would only be repeated.
+    let millis = timeout.as_nanos().div_ceil(1_000_000);
+    let millis = u32::try_from(millis).unwrap_or(u32::MAX - 1);
+    // SAFETY: the caller keeps the process handle open.
+    match unsafe { WaitForSingleObject(process, millis) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_FAILED => Err(io::Error::last_os_error()),
+        _ => Ok(false),
+    }
+}
+
+/// Needs a handle with the right to wait.
+fn exited(process: &OwnedHandle) -> bool {
+    // SAFETY: the handle is open.
+    unsafe { WaitForSingleObject(raw(process), 0) == WAIT_OBJECT_0 }
+}
+
+fn open(pid: u32, rights: PROCESS_ACCESS_RIGHTS) -> windows::core::Result<OwnedHandle> {
+    // SAFETY: the returned handle is ours to close.
+    unsafe { Ok(owned(OpenProcess(rights, false, pid)?)) }
+}
+
+struct Entry {
+    pid: u32,
+    parent: u32,
+    name: String,
+}
+
+/// Every process on the machine.
+fn snapshot() -> windows::core::Result<Vec<Entry>> {
+    // SAFETY: the returned snapshot handle is ours to close.
+    let snapshot = unsafe { owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut entries = Vec::new();
+    // SAFETY: `entry` is writable and its size field is set.
+    let mut more = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
+    while more.is_ok() {
+        let name = entry.szExeFile.split(|&c| c == 0).next().unwrap_or(&[]);
+        entries.push(Entry {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: String::from_utf16_lossy(name),
+        });
+        // SAFETY: as for `Process32FirstW`.
+        more = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
+    }
+    Ok(entries)
+}
+
+/// In units of 100 ns.
+struct Times {
+    /// A date, counted from 1601.
+    created: u64,
+    user: u64,
+    kernel: u64,
+}
+
+fn times(process: &OwnedHandle) -> windows::core::Result<Times> {
+    times_of(raw(process))
+}
+
+fn times_of(process: HANDLE) -> windows::core::Result<Times> {
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the caller keeps the handle open and the four outputs are writable.
     unsafe {
-        let process = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user)?;
+    }
+    Ok(Times {
+        created: ticks(created),
+        user: ticks(user),
+        kernel: ticks(kernel),
+    })
+}
+
+fn ticks(time: FILETIME) -> u64 {
+    u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+}
+
+fn memory(process: &OwnedHandle) -> windows::core::Result<PROCESS_MEMORY_COUNTERS_EX> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    // SAFETY: the process handle is open, and the EX struct starts with the plain one.
+    unsafe {
         GetProcessMemoryInfo(
-            raw(&process),
+            raw(process),
             (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
             size_of_val(&counters) as u32,
         )?;
     }
     Ok(counters)
+}
+
+fn image_name(process: &OwnedHandle) -> windows::core::Result<String> {
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the handle is open, and `length` is the size of `buffer`.
+    unsafe {
+        let text = PWSTR(buffer.as_mut_ptr());
+        QueryFullProcessImageNameW(raw(process), PROCESS_NAME_WIN32, text, &mut length)?;
+    }
+    let path = String::from_utf16_lossy(&buffer[..length as usize]);
+    Ok(names::base_name(&path).to_string())
+}
+
+fn reading(pid: u32, process: &OwnedHandle, meter: &UseMeter) -> windows::core::Result<Reading> {
+    let times = times(process)?;
+    // SAFETY: this only returns the time.
+    let now = ticks(unsafe { GetSystemTimePreciseAsFileTime() });
+    let name = meter
+        .known_name(pid, times.created)
+        .or_else(|| image_name(process).ok())
+        .unwrap_or_else(|| format!("process {pid}"));
+    Ok(Reading {
+        pid,
+        start: times.created,
+        name,
+        cpu: Duration::from_nanos((times.user + times.kernel) * 100),
+        age: Duration::from_nanos(now.saturating_sub(times.created) * 100),
+        resident_bytes: memory(process)?.WorkingSetSize as u64,
+    })
+}
+
+/// Asks the visible windows of these processes to close, as the X button does. Returns how many
+/// were asked. A program without a window cannot be asked.
+fn post_close(pids: &[u32]) -> usize {
+    unsafe extern "system" fn visit(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector passed below, which nothing else uses during the call.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
+        true.into()
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: `visit` matches what is passed to it, and is only called before this returns.
+    if let Err(error) = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut windows as isize)) } {
+        tracing::debug!(%error, "could not list all windows");
+    }
+
+    let mut asked = 0;
+    for window in windows {
+        let mut pid = 0;
+        // SAFETY: these accept windows that have been closed since, and `pid` is writable.
+        let result = unsafe {
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if !pids.contains(&pid) || !IsWindowVisible(window).as_bool() {
+                continue;
+            }
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))
+        };
+        match result {
+            Ok(()) => asked += 1,
+            Err(error) => tracing::debug!(pid, %error, "could not ask a window to close"),
+        }
+    }
+    asked
 }
 
 /// `GetProcessTimes` moves in steps of 15.6 ms, more than this tool uses in a short run. The cycle
@@ -340,20 +534,9 @@ fn own_cycles() -> windows::core::Result<u64> {
 }
 
 pub(super) fn own_cpu_time() -> io::Result<Duration> {
-    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: the pseudo handle is always valid and the four outputs are writable.
-    unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )?;
-    }
-    let ticks =
-        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-    Ok(Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    // SAFETY: the pseudo handle is always valid.
+    let times = times_of(unsafe { GetCurrentProcess() })?;
+    Ok(Duration::from_nanos((times.user + times.kernel) * 100))
 }
 
 fn raw(handle: &impl AsRawHandle) -> HANDLE {

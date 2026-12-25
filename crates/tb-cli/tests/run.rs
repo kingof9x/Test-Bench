@@ -9,6 +9,7 @@ const BINARY: &str = env!("CARGO_BIN_EXE_testing-bench");
 
 fn testing_bench(db: &Path, command: &[&str]) -> Output {
     Command::new(BINARY)
+        .env("TESTING_BENCH_DATA", db.parent().unwrap())
         .args(["run", "--db"])
         .arg(db)
         .arg("--")

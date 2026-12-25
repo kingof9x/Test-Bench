@@ -130,8 +130,17 @@ jobs:
         run: |
           timeout 30 bash -c 'until busctl --user status > /dev/null 2>&1; do sleep 0.5; done'
           cargo test --locked -p tb-runner --test process_tree -- --nocapture
+          cargo test --locked -p tb-collect --test tree -- --nocapture
+          cargo test --locked -p tb-cli --test session -- --nocapture
       - name: Measure 7-Zip
         run: ./target/$PROFILE/${{ matrix.binary }} run --db runs.db -- 7z b 1 > 7z.log
+      - name: Compare two programs
+        run: |
+          cargo build --locked -p tb-testapp ${{ env.PROFILE == 'release' && '--release' || '' }}
+          PATH="$PWD/target/$PROFILE:$PATH"
+          testing-bench compare --db compare.db --cooldown 0 --runs 3 \
+            --cmd-a "tb-testapp load --work 50" --cmd-b "tb-testapp load --work 150" | tee compare.log
+          grep "B is slower" compare.log
       - name: Name the download
         run: |
           mkdir dist

@@ -1,8 +1,9 @@
+mod attached;
 mod cgroup;
 mod proc;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     mem,
     os::{
@@ -20,10 +21,14 @@ use self::{
     cgroup::{RunGroup, Scope},
     proc::{Counters, Stat},
 };
+use super::meter::{Reading, UseMeter};
+pub(super) use attached::{AttachedTree, candidates};
 
 /// Reading PSS makes the kernel walk the memory map of every process, so it is done once a second,
 /// plus whenever RSS has grown by a tenth so that a peak is not missed.
 const PSS_INTERVAL_US: u64 = 1_000_000;
+/// Context switches take one file per thread, and games have a hundred or more.
+const SWITCHES_INTERVAL_US: u64 = 500_000;
 
 pub(super) struct Launcher {
     scope: Result<Scope, String>,
@@ -61,20 +66,19 @@ impl Launcher {
             .collect();
         let started = Instant::now();
         let pid = command.spawn()?.id() as pid_t;
-        // SAFETY: takes two integers and returns a new descriptor or -1. The child has not been
-        // waited for, so its PID cannot have been reused.
-        let fd = check(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32)?;
+        // The child has not been waited for, so its PID cannot have been reused.
+        let exited = pidfd_open(pid)?;
         Ok(ProcessTree {
             started,
             pid,
-            // SAFETY: a new descriptor that nothing else owns.
-            exited: unsafe { OwnedFd::from_raw_fd(fd) },
+            exited,
             group,
             earlier,
             status: None,
             retired: Counters::default(),
             highest: Counters::default(),
-            last_pss: None,
+            pss: PssTimer::default(),
+            switches: SwitchTimer::default(),
         })
     }
 }
@@ -94,8 +98,8 @@ pub(super) struct ProcessTree {
     /// A process that vanishes while it is being read is missing from that reading, until its
     /// parent's totals include it. Keeping the highest value stops the totals from dipping.
     highest: Counters,
-    /// When PSS was last read, and RSS at that time.
-    last_pss: Option<(u64, u64)>,
+    pss: PssTimer,
+    switches: SwitchTimer,
 }
 
 impl ProcessTree {
@@ -111,22 +115,7 @@ impl ProcessTree {
     }
 
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        let mut poll = libc::pollfd {
-            fd: self.exited.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let timeout = libc::timespec {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_nsec: timeout.subsec_nanos().into(),
-        };
-        // SAFETY: one valid `pollfd`, a valid timeout, and no signal mask.
-        match check(unsafe { libc::ppoll(&mut poll, 1, &timeout, std::ptr::null()) }) {
-            Ok(ready) => Ok(ready > 0),
-            // Ctrl+C reaches us too. The caller will wait again.
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
-            Err(error) => Err(error),
-        }
+        poll_exit(&self.exited, timeout)
     }
 
     /// An orphan becomes our child, so the tree is empty once we have no children left.
@@ -155,30 +144,49 @@ impl ProcessTree {
         }
         self.highest = self.highest.max(total);
 
-        sample.cpu_user_us = self.highest.user_us;
-        sample.cpu_system_us = self.highest.system_us;
-        sample.io_read_bytes = self.highest.read;
-        sample.io_write_bytes = self.highest.written;
-        sample.disk_read_bytes = Some(self.highest.disk_read);
-        sample.disk_write_bytes = Some(self.highest.disk_written);
-
-        if self.pss_is_due(sample) {
-            sample.pss_bytes = members
-                .iter()
-                .filter_map(|(pid, _)| proc::pss_bytes(*pid))
-                .reduce(|a, b| a + b);
-            self.last_pss = Some((sample.at_us, sample.resident_bytes));
-        }
+        self.highest.fill(sample);
+        let alive = members.iter().filter(|(_, stat)| !stat.is_dead());
+        let pids: Vec<pid_t> = alive.map(|(pid, _)| *pid).collect();
+        self.pss.fill(sample, &pids);
+        self.switches.fill(sample, &pids);
         Ok(())
     }
 
-    /// The program is still being loaded at time zero, so nothing is read then.
-    fn pss_is_due(&self, sample: &Sample) -> bool {
-        sample.at_us > 0
-            && self.last_pss.is_none_or(|(at_us, resident)| {
-                sample.at_us >= at_us + PSS_INTERVAL_US
-                    || sample.resident_bytes > resident + resident / 10
-            })
+    /// The live processes.
+    fn running(&mut self) -> io::Result<Vec<(pid_t, Stat)>> {
+        self.reap()?;
+        let mut members = self.members()?;
+        members.retain(|(_, stat)| !stat.is_dead());
+        Ok(members)
+    }
+
+    pub fn pids(&mut self) -> io::Result<Vec<u32>> {
+        let running = self.running()?.into_iter();
+        Ok(running.map(|(pid, _)| pid as u32).collect())
+    }
+
+    pub fn readings(&mut self, _: &UseMeter) -> io::Result<Vec<Reading>> {
+        let running = self.running()?.into_iter();
+        Ok(running.filter_map(|(pid, _)| proc::reading(pid)).collect())
+    }
+
+    pub fn ask_to_close(&mut self) -> io::Result<usize> {
+        self.signal(libc::SIGTERM)
+    }
+
+    pub fn kill(&mut self) -> io::Result<()> {
+        if let Some(group) = &self.group {
+            match group.kill() {
+                Ok(()) => return Ok(()),
+                Err(error) => tracing::debug!(%error, "cgroup.kill failed, using signals"),
+            }
+        }
+        self.signal(libc::SIGKILL).map(drop)
+    }
+
+    fn signal(&mut self, number: i32) -> io::Result<usize> {
+        let running = self.running()?.into_iter();
+        signal(running.map(|(pid, stat)| (pid, stat.start_ticks)), number)
     }
 
     pub fn finish(mut self) -> io::Result<super::Exit> {
@@ -249,6 +257,140 @@ impl ProcessTree {
     }
 }
 
+/// Decides when to read PSS.
+#[derive(Default)]
+struct PssTimer {
+    /// When it was last read, and RSS at that time.
+    last: Option<(u64, u64)>,
+}
+
+impl PssTimer {
+    fn fill(&mut self, sample: &mut Sample, pids: &[pid_t]) {
+        // The program is still being loaded at time zero, so nothing is read then.
+        let due = sample.at_us > 0
+            && self.last.is_none_or(|(at_us, resident)| {
+                sample.at_us >= at_us + PSS_INTERVAL_US
+                    || sample.resident_bytes > resident + resident / 10
+            });
+        if due {
+            let each = pids.iter().filter_map(|pid| proc::pss_bytes(*pid));
+            sample.pss_bytes = each.reduce(|a, b| a + b);
+            self.last = Some((sample.at_us, sample.resident_bytes));
+        }
+    }
+}
+
+/// Reads context switches now and then. What a thread does after the last reading before it exits
+/// is missing.
+#[derive(Default)]
+struct SwitchTimer {
+    last_at: Option<u64>,
+    total: LastSeen,
+}
+
+impl SwitchTimer {
+    fn fill(&mut self, sample: &mut Sample, pids: &[pid_t]) {
+        // Without any process left this is the last reading.
+        let due = pids.is_empty()
+            || self
+                .last_at
+                .is_none_or(|at| sample.at_us >= at + SWITCHES_INTERVAL_US);
+        if due {
+            let threads = pids.iter().flat_map(|pid| proc::context_switches(*pid));
+            sample.context_switches = Some(self.total.update(threads.collect()));
+            self.last_at = Some(sample.at_us);
+        }
+    }
+}
+
+/// Adds up counters of threads that come and go, keeping the last value of those that are gone.
+#[derive(Default)]
+struct LastSeen {
+    alive: HashMap<pid_t, u64>,
+    gone: u64,
+}
+
+impl LastSeen {
+    fn update(&mut self, now: HashMap<pid_t, u64>) -> u64 {
+        for (id, count) in &self.alive {
+            // A lower count means that a new thread got the ID of an old one.
+            if now.get(id).is_none_or(|new| new < count) {
+                self.gone += count;
+            }
+        }
+        self.alive = now;
+        self.gone + self.alive.values().sum::<u64>()
+    }
+}
+
+/// A descriptor that becomes readable once the process has exited.
+fn pidfd_open(pid: pid_t) -> io::Result<OwnedFd> {
+    // SAFETY: takes two integers and returns a new descriptor or -1.
+    let fd = check(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32)?;
+    // SAFETY: a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Waits up to `timeout` for the process behind a pidfd to exit.
+fn poll_exit(process: &OwnedFd, timeout: Duration) -> io::Result<bool> {
+    let mut poll = libc::pollfd {
+        fd: process.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let timeout = libc::timespec {
+        tv_sec: timeout.as_secs() as libc::time_t,
+        tv_nsec: timeout.subsec_nanos().into(),
+    };
+    // SAFETY: one valid `pollfd`, a valid timeout, and no signal mask.
+    match check(unsafe { libc::ppoll(&mut poll, 1, &timeout, std::ptr::null()) }) {
+        Ok(ready) => Ok(ready > 0),
+        // Ctrl+C reaches us too. The caller will wait again.
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Sends a signal to processes given by PID and start time. Returns how many got it. One that has
+/// exited is no error.
+fn signal(processes: impl Iterator<Item = (pid_t, u64)>, number: i32) -> io::Result<usize> {
+    let send = |pid, start_ticks| {
+        let process = pidfd_open(pid)?;
+        // Checked after opening, so the signal cannot reach another process that got the PID.
+        if proc::stat(pid).is_none_or(|stat| stat.start_ticks != start_ticks) {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        let info = std::ptr::null::<libc::siginfo_t>();
+        // SAFETY: an open pidfd, a signal number, and no extra information.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                process.as_raw_fd(),
+                number,
+                info,
+                0,
+            )
+        };
+        check(result as i32)
+    };
+    let (mut sent, mut result) = (0, Ok(()));
+    for (pid, start_ticks) in processes {
+        match send(pid, start_ticks) {
+            Ok(_) => sent += 1,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => {
+                tracing::debug!(pid, number, %error, "could not send a signal");
+                result = Err(error);
+            }
+        }
+    }
+    // If only some refuse, the rest still deserves its time to close.
+    if sent > 0 && number != libc::SIGKILL {
+        return Ok(sent);
+    }
+    result.map(|()| sent)
+}
+
 pub(super) struct OwnCpuMeter(Duration);
 
 impl OwnCpuMeter {
@@ -283,5 +425,20 @@ fn check(result: i32) -> io::Result<i32> {
         Err(io::Error::last_os_error())
     } else {
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_of_threads_that_are_gone_are_kept() {
+        let mut total = LastSeen::default();
+        assert_eq!(total.update(HashMap::from([(1, 10), (2, 5)])), 15);
+        assert_eq!(total.update(HashMap::from([(1, 12)])), 17);
+        // ID 1 was used again.
+        assert_eq!(total.update(HashMap::from([(1, 3)])), 20);
+        assert_eq!(total.update(HashMap::new()), 20);
     }
 }

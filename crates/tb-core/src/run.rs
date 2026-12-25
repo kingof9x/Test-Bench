@@ -1,4 +1,7 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// include processes that have already exited. Memory is what the live processes hold right now.
 ///
 /// An optional field is `None` when it was not read for this sample or this OS has no such number.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     /// Microseconds since the program was launched.
     pub at_us: u64,
@@ -34,6 +37,27 @@ pub struct Sample {
     pub disk_read_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_write_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_switches: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_faults: Option<u64>,
+    /// GPU use by the process tree where the OS can tell, 0-100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_memory_bytes: Option<u64>,
+    /// Power and temperatures are for the whole GPU or CPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_watts: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_celsius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_watts: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_celsius: Option<f64>,
+    /// CPU time used by TestIng-bench itself since launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_cpu_us: Option<u64>,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -41,6 +65,11 @@ fn is_zero(count: &u32) -> bool {
 }
 
 impl Sample {
+    /// Seconds since launch.
+    pub fn at(&self) -> f64 {
+        self.at_us as f64 / 1e6
+    }
+
     pub fn cpu_us(&self) -> u64 {
         self.cpu_user_us + self.cpu_system_us
     }
@@ -56,20 +85,45 @@ pub enum TreeSource {
     Proc,
     /// Windows Job Object: the kernel adds up CPU time and I/O for every process.
     JobObject,
+    /// Attached to a program that something else started: its processes are found one by one, so
+    /// one that lived very shortly may be missing.
+    Attached,
 }
 
-/// What the machine looked like during a run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What the machine looked like during a run: everything that could explain a difference.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EnvSnapshot {
     pub os: Option<String>,
     pub kernel: Option<String>,
     pub cpu: Option<String>,
     pub logical_cpus: Option<usize>,
     pub gpus: Vec<String>,
+    pub gpu_driver: Option<String>,
+    pub ram_bytes: Option<u64>,
+    /// "Native", or the Proton / Wine version.
+    pub runtime: Option<String>,
+    pub dxvk: Option<String>,
+    pub vkd3d: Option<String>,
+    /// Frame capture tool and version.
+    pub frame_source: Option<String>,
+    /// Windows power plan or Linux governor.
+    pub power_profile: Option<String>,
+    pub on_battery: Option<bool>,
+    /// For example "2560x1440".
+    pub resolution: Option<String>,
+    pub refresh_hz: Option<f64>,
+    pub vrr: Option<bool>,
+    pub compositor: Option<String>,
+    /// Busiest other programs just before the run, for example "firefox 12%".
+    pub background: Vec<String>,
+    pub launch: Option<String>,
+    pub launch_env: BTreeMap<String, String>,
+    pub tool_version: Option<String>,
 }
 
 /// One launch of a program, with everything it started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub started_at: SystemTime,
     /// The program and its arguments.

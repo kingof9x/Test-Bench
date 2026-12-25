@@ -65,7 +65,7 @@ fn ratio(value: f64, by: f64) -> f64 {
     if by > 0.0 { value / by } else { 0.0 }
 }
 
-fn busiest_window(samples: &[Sample]) -> Option<f64> {
+pub(crate) fn busiest_window(samples: &[Sample]) -> Option<f64> {
     let mut start = 0;
     let mut peak = None;
     for end in samples {

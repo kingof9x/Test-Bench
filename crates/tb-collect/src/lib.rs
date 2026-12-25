@@ -1,6 +1,10 @@
 //! Platform probing and metric collectors. OS-specific code sits behind `cfg(target_os)`.
 
+pub mod checks;
+pub mod env;
 pub mod platform;
+pub mod preflight;
+pub mod sensors;
 pub mod tree;
 
 use std::io;

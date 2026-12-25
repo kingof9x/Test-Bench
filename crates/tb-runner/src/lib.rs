@@ -1,5 +1,10 @@
 //! Launchers, interleaved scheduling, warmup, cooldown and markers.
 
+pub mod engine;
+pub mod launch;
+pub mod plan;
+pub mod session;
+
 use std::{
     io,
     process::Command,

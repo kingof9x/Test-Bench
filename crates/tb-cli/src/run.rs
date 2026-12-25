@@ -1,15 +1,14 @@
 use std::{
-    env,
     error::Error,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use tb_collect::{platform::PlatformInfo, tree::Launcher};
-use tb_core::{EnvSnapshot, Run, Summary, TreeSource};
+use tb_core::{EnvSnapshot, LaunchSpec, Run, Summary, TreeSource, Variant};
 use tb_runner::Options;
 use tb_store::Store;
 
@@ -22,10 +21,6 @@ pub struct Args {
           value_parser = clap::value_parser!(u32).range(1..=100))]
     rate: u32,
 
-    /// Database file to save to, instead of the one in your user data folder
-    #[arg(long, value_name = "FILE")]
-    db: Option<PathBuf>,
-
     /// Stop measuring when the program itself exits, even if processes it started are still running
     #[arg(long)]
     stop_at_exit: bool,
@@ -36,22 +31,22 @@ pub struct Args {
 }
 
 /// Returns the exit code of the program that was run.
-pub fn run(args: Args) -> Result<i32, Box<dyn Error + Send + Sync>> {
+pub fn run(args: Args, db: Option<PathBuf>) -> Result<i32, Box<dyn Error + Send + Sync>> {
     // Open the database first: a problem with it should not cost a finished run.
-    let db = args.db.map_or_else(default_db, Ok)?;
+    let db = db.map_or_else(tb_store::files::default_db, Ok)?;
     let store = Store::open(&db)
         .map_err(|error| format!("could not open the database {}: {error}", db.display()))?;
 
     // Ctrl+C goes to the program as well. Outlive it, so the run is still saved.
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
 
-    let env = environment();
     let mut launcher = Launcher::new()?;
     if let Some(reason) = launcher.limitation() {
         eprintln!("Note: no cgroup for this run, so the totals come from /proc. {reason}");
     }
 
     let (program, rest) = args.command.split_first().expect("clap requires a command");
+    let env = environment(program.to_string_lossy());
     let mut command = Command::new(program);
     command.args(rest);
     let options = Options {
@@ -75,30 +70,17 @@ pub fn run(args: Args) -> Result<i32, Box<dyn Error + Send + Sync>> {
     Ok(run.exit_code)
 }
 
-fn environment() -> EnvSnapshot {
-    let info = PlatformInfo::detect();
+fn environment(program: impl Into<String>) -> EnvSnapshot {
+    let launch = LaunchSpec::Exe {
+        path: program.into(),
+        args: Vec::new(),
+        cwd: None,
+    };
+    let variant = Variant::new("run", launch);
     EnvSnapshot {
-        os: info.os,
-        kernel: info.kernel,
-        cpu: info.cpu,
-        logical_cpus: info.logical_cpus,
-        gpus: info.gpus,
+        tool_version: Some(crate::VERSION.into()),
+        ..tb_collect::env::snapshot(&PlatformInfo::detect(), &variant)
     }
-}
-
-fn default_db() -> Result<PathBuf, String> {
-    let folder = |name| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let data = if cfg!(windows) {
-        folder("LOCALAPPDATA")
-    } else {
-        folder("XDG_DATA_HOME").or_else(|| Some(folder("HOME")?.join(".local/share")))
-    };
-    data.map(|data| data.join(Path::new("testing-bench").join("runs.db")))
-        .ok_or_else(|| "could not find your user data folder; use --db to pick a file".into())
 }
 
 fn render(run: &Run) -> String {
@@ -116,6 +98,7 @@ fn render(run: &Run) -> String {
         TreeSource::Cgroup => "cgroup",
         TreeSource::Proc => "/proc",
         TreeSource::JobObject => "Job Object",
+        TreeSource::Attached => "attached",
     };
     row(
         "Processes",
@@ -147,11 +130,9 @@ fn render(run: &Run) -> String {
         row("CPU peak", format!("{}, busiest second", cpu(peak)));
     }
 
-    let resident = if run.source == TreeSource::JobObject {
-        "working set"
-    } else {
-        "RSS"
-    };
+    // An attached run can come from either OS. Only Windows has private bytes.
+    let windows = run.source == TreeSource::JobObject || summary.private_peak.is_some();
+    let resident = if windows { "working set" } else { "RSS" };
     row(
         "Memory",
         format!(
@@ -204,7 +185,7 @@ fn render(run: &Run) -> String {
     );
 
     if summary.unreadable_peak > 0 {
-        let (what, why) = if run.source == TreeSource::JobObject {
+        let (what, why) = if windows {
             ("memory", "Windows refused access to them")
         } else {
             ("I/O", "they run as another user")

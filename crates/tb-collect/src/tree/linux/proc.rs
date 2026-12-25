@@ -1,8 +1,11 @@
 //! Per-process numbers from `/proc`.
 
-use std::{collections::HashMap, fs, io, ops::AddAssign, sync::LazyLock};
+use std::{collections::HashMap, fs, io, ops::AddAssign, sync::LazyLock, time::Duration};
 
 use libc::pid_t;
+use tb_core::Sample;
+
+use crate::tree::{meter::Reading, names};
 
 static CLOCK_TICK_US: LazyLock<u64> = LazyLock::new(|| {
     // SAFETY: `sysconf` has no preconditions.
@@ -13,13 +16,21 @@ static PAGE_BYTES: LazyLock<u64> = LazyLock::new(|| {
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as u64
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stat {
-    state: char,
+    /// Cut at 15 bytes by the kernel.
+    pub name: String,
+    pub(super) state: char,
     pub parent: pid_t,
     /// CPU time in clock ticks, including children that this process has waited for.
-    user_ticks: u64,
-    system_ticks: u64,
+    pub(super) user_ticks: u64,
+    pub(super) system_ticks: u64,
+    /// CPU time in clock ticks, user and system, without children.
+    pub(super) own_ticks: u64,
+    /// Including children, like the CPU time.
+    pub(super) page_faults: u64,
+    /// Since the machine started.
+    pub start_ticks: u64,
     pub resident_bytes: u64,
 }
 
@@ -31,14 +42,18 @@ impl Stat {
 
     fn parse(text: &str) -> Option<Self> {
         // The name in parentheses may itself hold spaces and parentheses.
-        let (_, rest) = text.rsplit_once(')')?;
+        let (start, rest) = text.rsplit_once(')')?;
         let fields: Vec<&str> = rest.split_whitespace().collect();
         let number = |index: usize| fields.get(index)?.parse::<u64>().ok();
         Some(Self {
+            name: start.split_once('(')?.1.to_string(),
             state: fields.first()?.chars().next()?,
             parent: fields.get(1)?.parse().ok()?,
             user_ticks: number(11)? + number(13)?,
             system_ticks: number(12)? + number(14)?,
+            own_ticks: number(11)? + number(12)?,
+            page_faults: number(7)? + number(8)? + number(9)? + number(10)?,
+            start_ticks: number(19)?,
             resident_bytes: number(21)? * *PAGE_BYTES,
         })
     }
@@ -54,6 +69,7 @@ pub struct Counters {
     pub written: u64,
     pub disk_read: u64,
     pub disk_written: u64,
+    pub page_faults: u64,
 }
 
 impl Counters {
@@ -65,7 +81,18 @@ impl Counters {
             written: self.written.max(other.written),
             disk_read: self.disk_read.max(other.disk_read),
             disk_written: self.disk_written.max(other.disk_written),
+            page_faults: self.page_faults.max(other.page_faults),
         }
+    }
+
+    pub fn fill(&self, sample: &mut Sample) {
+        sample.cpu_user_us = self.user_us;
+        sample.cpu_system_us = self.system_us;
+        sample.io_read_bytes = self.read;
+        sample.io_write_bytes = self.written;
+        sample.disk_read_bytes = Some(self.disk_read);
+        sample.disk_write_bytes = Some(self.disk_written);
+        sample.page_faults = Some(self.page_faults);
     }
 }
 
@@ -77,6 +104,7 @@ impl AddAssign for Counters {
         self.written += other.written;
         self.disk_read += other.disk_read;
         self.disk_written += other.disk_written;
+        self.page_faults += other.page_faults;
     }
 }
 
@@ -100,8 +128,62 @@ pub fn counters(pid: pid_t) -> Option<(Counters, bool)> {
         written: field("wchar"),
         disk_read: field("read_bytes"),
         disk_written: field("write_bytes"),
+        page_faults: stat.page_faults,
     };
     Some((counters, denied))
+}
+
+/// The first word of the command line, normally the path of the program. Empty for a zombie or a
+/// kernel thread.
+pub fn argv0(pid: pid_t) -> String {
+    let bytes = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let first = bytes.split(|&b| b == 0).next().unwrap_or(&[]);
+    String::from_utf8_lossy(first).into_owned()
+}
+
+/// How long ago the process started, to within a clock tick (10 ms).
+pub fn age(stat: &Stat) -> io::Result<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is writable. This clock, like start times, counts while the machine sleeps.
+    super::check(unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) })?;
+    let now = Duration::new(now.tv_sec as u64, now.tv_nsec as u32);
+    Ok(now.saturating_sub(Duration::from_micros(stat.start_ticks * *CLOCK_TICK_US)))
+}
+
+/// For the process table. The name is not kept between readings, because a process has its
+/// parent's name until it loads its own program.
+pub fn reading(pid: pid_t) -> Option<Reading> {
+    let stat = stat(pid)?;
+    Some(Reading {
+        pid: pid as u32,
+        start: stat.start_ticks,
+        name: names::display_name(&stat.name, &argv0(pid)),
+        cpu: Duration::from_micros(stat.own_ticks * *CLOCK_TICK_US),
+        age: age(&stat).ok()?,
+        resident_bytes: stat.resident_bytes,
+    })
+}
+
+/// Context switches of every thread of a process. The kernel only gives them per thread.
+pub fn context_switches(pid: pid_t) -> Vec<(pid_t, u64)> {
+    let Ok(threads) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    threads
+        .flatten()
+        .filter_map(|thread| {
+            let status = fs::read_to_string(thread.path().join("status")).ok()?;
+            let id = thread.file_name().to_str()?.parse().ok()?;
+            Some((id, parse_switches(&status)?))
+        })
+        .collect()
+}
+
+fn parse_switches(status: &str) -> Option<u64> {
+    Some(field(status, "voluntary_ctxt_switches")? + field(status, "nonvoluntary_ctxt_switches")?)
 }
 
 pub fn pss_bytes(pid: pid_t) -> Option<u64> {
@@ -164,19 +246,19 @@ mod tests {
         Stat {
             state: 'S',
             parent,
-            user_ticks: 0,
-            system_ticks: 0,
-            resident_bytes: 0,
+            ..Stat::default()
         }
     }
 
     #[test]
     fn stat_survives_an_awkward_process_name() {
-        let text = "42 (a) S (b) R 7 42 42 0 -1 4194304 100 0 0 0 11 12 13 14 20 0 1 0 5000 \
+        let text = "42 (a) S (b) R 7 42 42 0 -1 4194304 100 20 3 4 11 12 13 14 20 0 1 0 5000 \
                     1000000 25 18446744073709551615 0 0\n";
         let stat = Stat::parse(text).unwrap();
         assert_eq!((stat.state, stat.parent), ('R', 7));
         assert_eq!((stat.user_ticks, stat.system_ticks), (24, 26));
+        assert_eq!((stat.own_ticks, stat.page_faults), (23, 127));
+        assert_eq!((stat.name.as_str(), stat.start_ticks), ("a) S (b", 5000));
         assert_eq!(stat.resident_bytes, 25 * *PAGE_BYTES);
         assert_eq!(Stat::parse(""), None);
     }
@@ -187,6 +269,13 @@ mod tests {
         assert_eq!(field(io, "write_bytes"), Some(8));
         assert_eq!(field("Pss_Dirty:  1 kB\nPss:   20 kB\n", "Pss"), Some(20));
         assert_eq!(field(io, "missing"), None);
+    }
+
+    #[test]
+    fn adds_both_kinds_of_context_switches() {
+        let status = "Name:\tx\nvoluntary_ctxt_switches:\t150\nnonvoluntary_ctxt_switches:\t5\n";
+        assert_eq!(parse_switches(status), Some(155));
+        assert_eq!(parse_switches("Name:\tx\n"), None);
     }
 
     #[test]

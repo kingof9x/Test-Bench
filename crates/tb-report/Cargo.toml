@@ -1,6 +1,6 @@
 [package]
 name = "tb-report"
-description = "HTML, JSON and CSV reports for TestIng-bench"
+description = "Reports for TestIng-bench"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,18 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tb-core.workspace = true
+chrono.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

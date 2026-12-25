@@ -119,6 +119,11 @@ impl RunGroup {
         Ok(text.lines().filter_map(|line| line.parse().ok()).collect())
     }
 
+    /// Ends every process in the group at once. Needs Linux 5.14.
+    pub fn kill(&self) -> io::Result<()> {
+        fs::write(self.path.join("cgroup.kill"), "1")
+    }
+
     /// User and system time.
     pub fn cpu_us(&self) -> io::Result<(u64, u64)> {
         parse_cpu_stat(&fs::read_to_string(self.path.join("cpu.stat"))?)
