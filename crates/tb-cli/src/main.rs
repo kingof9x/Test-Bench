@@ -85,6 +85,8 @@ fn execute(cli: Cli) -> Result<i32> {
             let info = tb_collect::platform::PlatformInfo::detect();
             let checks = tb_collect::checks::all();
             print!("{}", doctor::render(VERSION, &info, &checks));
+            let (sensors, notes) = tb_collect::sensors::Sensors::open();
+            print!("{}", doctor::render_sensors(&sensors.sources(), &notes));
             Ok(0)
         }
         Command::Run(args) => run::run(args, db.clone()).map_err(anyhow::Error::from_boxed),

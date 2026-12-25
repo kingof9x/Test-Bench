@@ -35,7 +35,7 @@ testing-bench compare "My game"
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Shows the machine and what is missing |
+| `doctor` | Shows the machine, the sensors and what is missing |
 | `workload` | Manages the library |
 | `compare` | Runs an A/B comparison. `--single` measures one variant alone |
 | `results`, `history` | Shows earlier verdicts. `results A --against B` compares two sessions |
@@ -69,6 +69,7 @@ Every command writes a log to `%LOCALAPPDATA%\testing-bench\logs` on Windows and
 - **Memory** is sampled, 10 times a second unless you change `--rate`, so a very short spike can be missed. The exact peak comes from the OS and cannot miss one: committed memory on Windows, memory including file cache in the Linux cgroup. RSS (Linux) and working set (Windows) count memory shared between processes once for each process. PSS splits shared memory instead. Private bytes are what a process has reserved for itself, in RAM or paged out.
 - **I/O** is every byte passed through read and write calls, on both systems, whether it came from disk or cache. Linux also shows the part that went to disk.
 - **Frame times** are the time between two presented frames. Average FPS is frames divided by time. The 1% low is the average FPS over the slowest 1% of frames. A stutter is a frame longer than twice the rolling median.
+- **GPU use and memory** are for the tested program where the system can tell. **Power and temperature** are for the whole chip or card. An integrated GPU has no power reading of its own, because it shares one with the CPU.
 - A program started through a service, such as WMI on Windows or a daemon that is already running, is not a child of the launched program and is not measured. On Windows, a program that insists on starting a child outside its job is refused with "access denied".
 
 ## Workspace

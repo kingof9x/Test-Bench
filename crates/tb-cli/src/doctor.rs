@@ -66,9 +66,34 @@ pub fn render(version: &str, info: &PlatformInfo, checks: &[Check]) -> String {
     out
 }
 
+/// GPU, power and temperature: what is read here, and what can't be.
+pub fn render_sensors(sources: &[String], notes: &[String]) -> String {
+    let mut out = "\nSensors\n".to_owned();
+    for source in sources {
+        out += &format!("OK      {source}\n");
+    }
+    for note in notes {
+        out += &format!("NOTE    {note}\n");
+    }
+    if sources.is_empty() && notes.is_empty() {
+        out += "NOTE    no GPU, power or temperature readings on this machine\n";
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensors_are_listed_with_their_notes() {
+        let text = render_sensors(&["CPU power: RAPL".into()], &["No GPU power".into()]);
+        assert_eq!(
+            text,
+            "\nSensors\nOK      CPU power: RAPL\nNOTE    No GPU power\n"
+        );
+        assert!(render_sensors(&[], &[]).contains("no GPU, power"));
+    }
 
     #[test]
     fn lists_every_gpu_and_check() {
