@@ -1,0 +1,15 @@
+[package]
+name = "tb-frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+anyhow.workspace = true
+csv.workspace = true
+serde.workspace = true
+tracing.workspace = true

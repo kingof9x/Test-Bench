@@ -1,0 +1,20 @@
+[package]
+name = "tb-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+tb-collect.workspace = true
+tb-frames.workspace = true
+tb-store.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+tracing.workspace = true
+uuid.workspace = true
