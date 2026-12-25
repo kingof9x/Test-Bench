@@ -162,24 +162,33 @@ pub fn write_report(
     file: &Path,
 ) -> Result<()> {
     let comparison = comparison(store, Some(session), against)?;
-    let kind = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
-    match kind.as_str() {
-        "html" | "htm" => fs::write(file, tb_report::html(&comparison))?,
+    match ending(file).as_str() {
         "csv" => fs::write(file, tb_report::csv(&comparison))?,
         "json" => fs::write(file, tb_report::json(&comparison)?)?,
+        "html" | "htm" | "pdf" => write_page(&tb_report::html(&comparison), file)?,
+        _ => bail!("end the file name in .html, .pdf, .csv or .json"),
+    }
+    Ok(())
+}
+
+fn ending(file: &Path) -> String {
+    let ending = file.extension().and_then(|e| e.to_str());
+    ending.unwrap_or_default().to_lowercase()
+}
+
+/// Saves a page as it is, or printed to PDF.
+pub fn write_page(html: &str, file: &Path) -> Result<()> {
+    match ending(file).as_str() {
+        "html" | "htm" => fs::write(file, html)?,
         "pdf" => {
             let page =
                 std::env::temp_dir().join(format!("testing-bench-{}.html", std::process::id()));
-            fs::write(&page, tb_report::html(&comparison))?;
+            fs::write(&page, html)?;
             let printed = tb_report::html_to_pdf(&page, file);
             let _ = fs::remove_file(&page);
             printed?;
         }
-        _ => bail!("end the file name in .html, .pdf, .csv or .json"),
+        _ => bail!("end the file name in .html or .pdf"),
     }
     Ok(())
 }

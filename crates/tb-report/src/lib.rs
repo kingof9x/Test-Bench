@@ -14,7 +14,7 @@ use tb_core::{Comparison, Metric};
 pub use comparison::html;
 pub use csv::{csv, runs_csv};
 pub use pdf::{find_browser, html_to_pdf};
-pub use trend::trend_html;
+pub use trend::{TrendFilter, trend_html, trend_points, version_key};
 
 pub fn json(comparison: &Comparison) -> Result<String> {
     Ok(serde_json::to_string_pretty(comparison)?)

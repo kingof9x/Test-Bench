@@ -4,6 +4,7 @@ use std::{
     io::{self, BufRead, IsTerminal, Write},
     path::PathBuf,
     sync::Mutex,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -14,13 +15,17 @@ use tb_core::{
 };
 use tb_runner::{
     engine::{Control, Engine, Sink},
+    hotkey,
     session::{Command, Event, SessionRequest},
 };
 use tb_store::Store;
 
-use crate::{VERSION, library, results};
+use crate::{VERSION, library, results, share};
 
 static CONTROL: Control = Control::new();
+
+/// A marker counts from when it was asked for, so this only delays how soon it shows.
+const MARKER_POLL: Duration = Duration::from_millis(100);
 
 #[derive(clap::Args)]
 pub struct CompareArgs {
@@ -260,7 +265,31 @@ fn execute(store: &Store, request: &SessionRequest, emit: &dyn Fn(Event)) -> Res
         emit,
         previous_env,
     };
+    listen_for_markers(emit);
     engine.run(request)
+}
+
+/// Markers can be dropped while the tested program has the focus: with the hotkey, or with
+/// `testing-bench mark`.
+fn listen_for_markers(emit: &dyn Fn(Event)) {
+    match hotkey::listen(hotkey::DEFAULT, || CONTROL.marker("")) {
+        Ok(()) => tracing::info!(keys = hotkey::DEFAULT, "marker hotkey ready"),
+        Err(error) if cfg!(windows) => emit(Event::Note {
+            text: format!("{error:#}"),
+        }),
+        Err(error) => tracing::info!("{error:#}"),
+    }
+    match share::marker_folder() {
+        Ok(folder) => {
+            std::thread::spawn(move || {
+                loop {
+                    hotkey::collect_requests(&folder, &CONTROL);
+                    std::thread::sleep(MARKER_POLL);
+                }
+            });
+        }
+        Err(error) => tracing::warn!("markers from the command line are off: {error:#}"),
+    }
 }
 
 /// Progress for people, on standard error.

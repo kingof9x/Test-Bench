@@ -3,6 +3,7 @@ mod library;
 mod results;
 mod run;
 mod session;
+mod share;
 
 use std::path::PathBuf;
 
@@ -44,6 +45,11 @@ enum Command {
     Report(results::ReportArgs),
     /// List every session
     History,
+    /// Drop a marker in the session that is running now. Bind a key to this on Linux
+    Mark {
+        #[arg(default_value = "")]
+        label: String,
+    },
     /// Run a session described by a file. Used by the TestIng-bench window
     Session(session::SessionArgs),
 }
@@ -60,6 +66,13 @@ fn main() {
         1
     });
     std::process::exit(code);
+}
+
+fn doctor_text() -> String {
+    let info = tb_collect::platform::PlatformInfo::detect();
+    let checks = tb_collect::checks::all();
+    let (sensors, notes) = tb_collect::sensors::Sensors::open();
+    doctor::render(VERSION, &info, &checks) + &doctor::render_sensors(&sensors.sources(), &notes)
 }
 
 /// Returns the exit code.
@@ -82,11 +95,7 @@ fn execute(cli: Cli) -> Result<i32> {
     };
     match cli.command {
         Command::Doctor => {
-            let info = tb_collect::platform::PlatformInfo::detect();
-            let checks = tb_collect::checks::all();
-            print!("{}", doctor::render(VERSION, &info, &checks));
-            let (sensors, notes) = tb_collect::sensors::Sensors::open();
-            print!("{}", doctor::render_sensors(&sensors.sources(), &notes));
+            print!("{}", doctor_text());
             Ok(0)
         }
         Command::Run(args) => run::run(args, db.clone()).map_err(anyhow::Error::from_boxed),
@@ -95,6 +104,7 @@ fn execute(cli: Cli) -> Result<i32> {
         Command::Results(args) => results::results(&open()?, &args).map(|()| 0),
         Command::Report(args) => results::report(&open()?, &args).map(|()| 0),
         Command::History => results::history(&open()?).map(|()| 0),
+        Command::Mark { label } => share::mark(&label).map(|()| 0),
         Command::Session(args) => session::session(&open()?, &args),
     }
 }

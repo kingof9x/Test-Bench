@@ -125,7 +125,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --locked -p tb-cli -p tb-testapp ${{ env.PROFILE == 'release' && '--release' || '' }}
+        run: cargo build --locked -p tb-cli -p tb-gui -p tb-testapp ${{ env.PROFILE == 'release' && '--release' || '' }}
       - name: Run doctor
         run: ./target/$PROFILE/${{ matrix.binary }} doctor
       # A user session is what a desktop has, and what lets systemd give each run its own cgroup.
@@ -164,11 +164,11 @@ jobs:
           mkdir -p dist pack/TestIng-bench
           cp README.md pack/TestIng-bench/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/$PROFILE/{testing-bench,tb-testapp}.exe pack/TestIng-bench/
+            cp target/$PROFILE/{testing-bench,testing-bench-gui,tb-testapp}.exe pack/TestIng-bench/
             cp -r tools pack/TestIng-bench/
             (cd pack && 7z a -bso0 "../dist/${{ matrix.download }}" TestIng-bench)
           else
-            cp target/$PROFILE/{testing-bench,tb-testapp} pack/TestIng-bench/
+            cp target/$PROFILE/{testing-bench,testing-bench-gui,tb-testapp} pack/TestIng-bench/
             tar -C pack -czf "dist/${{ matrix.download }}" TestIng-bench
           fi
       # The packed copy has to work by itself, away from the build folder.

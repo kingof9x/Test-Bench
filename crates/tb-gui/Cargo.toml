@@ -9,3 +9,27 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "testing-bench-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+eframe = "0.38"
+egui_plot = "0.39"
+regex.workspace = true
+rfd = "0.18"
+serde_json.workspace = true
+tb-collect.workspace = true
+tb-core.workspace = true
+tb-report.workspace = true
+tb-runner.workspace = true
+tb-store.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile.workspace = true

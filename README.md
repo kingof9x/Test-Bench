@@ -12,7 +12,8 @@ It is built to compare:
 
 Download the zip file (Windows) or tar.gz file (Linux), unpack the whole folder and keep the files together.
 
-- **Command line:** use `testing-bench`. `testing-bench doctor` shows what is detected and what is missing.
+- **App:** start `testing-bench-gui`. "Add the demo workload" in the Library gives you something to compare straight away. `testing-bench-gui --demo` shows made-up results without measuring anything.
+- **Command line:** everything the app does also works with `testing-bench`. `testing-bench doctor` shows what is detected and what is missing.
 
 The Windows files are not signed, so SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
 
@@ -40,6 +41,7 @@ testing-bench compare "My game"
 | `compare` | Runs an A/B comparison. `--single` measures one variant alone |
 | `results`, `history` | Shows earlier verdicts. `results A --against B` compares two sessions |
 | `report -o FILE` | Saves a comparison as `.html`, `.pdf`, `.csv` or `.json`. PDF needs Edge, Chrome or Chromium |
+| `mark` | Drops a marker in the running session |
 | `run -- PROGRAM` | Measures one program once |
 
 ### Frame times and FPS
@@ -47,9 +49,17 @@ testing-bench compare "My game"
 - **Windows** uses PresentMon, which is in the `tools` folder. It needs an account in the Performance Log Users group, or administrator rights. `doctor` says how to fix that.
 - **Linux** uses MangoHud, which you install yourself. For Steam games, set the game's launch options to what `testing-bench` prints when frames are missing. MangoHud starts logging about a second after the window opens, so "load to first frame" is that much too long there.
 
-### Scripted input
+### Windows against Linux on one machine
 
-A workload can press keys, type and click at fixed times to reach the scene you want; on Windows it only does that while the tested program is in front.
+1. On each system, measure the variant for that system alone.
+2. On one of them, choose Export in History, and import the file on the other.
+3. Tick both sessions in History and compare.
+
+It warns when the hardware is not the same. Workloads that came from a file show their commands and ask before they run the first time.
+
+### Markers and scripted input
+
+Ctrl+Alt+M drops a marker while a game has the focus. On Linux, bind a key to `testing-bench mark` in your desktop's settings. A workload can be set to count only the part between two markers. It can also press keys, type and click at fixed times to reach the scene you want; on Windows it only does that while the tested program is in front.
 
 ### How it decides
 
