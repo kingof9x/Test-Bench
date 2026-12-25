@@ -1,0 +1,80 @@
+name: PR test builds
+
+# Called by build.yml at the start and end of a PR build. It keeps the status block at the top of
+# the PR description, and one comment, pointing at the latest downloads.
+on:
+  workflow_call:
+    inputs:
+      state:
+        description: building, passed or failed
+        type: string
+        required: true
+
+jobs:
+  update:
+    name: Update PR (${{ inputs.state }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          STATE: ${{ inputs.state }}
+        with:
+          script: |
+            const START = '<!-- test-builds:start -->';
+            const END = '<!-- test-builds:end -->';
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            let status;
+            if (process.env.STATE === 'building') {
+              status = `⏳ **Building** \`${sha}\` · [watch the build](${run})`;
+            } else if (process.env.STATE === 'failed') {
+              status = `❌ **Build failed** for \`${sha}\` · [see what went wrong](${run})`;
+            } else {
+              const artifacts = await github.paginate(
+                github.rest.actions.listWorkflowRunArtifacts,
+                { owner, repo, run_id: context.runId },
+              );
+              const links = artifacts
+                .map((a) => `- [${a.name}](${run}/artifacts/${a.id})`)
+                .sort();
+              status = [
+                `✅ **Ready to test** \`${sha}\` · [build log](${run})`,
+                '',
+                ...links,
+                '',
+                'Sign in to GitHub to download. Links last 30 days.',
+              ].join('\n');
+            }
+
+            // Read the description now, not from the event, so an edit made meanwhile survives.
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
+            const body = pr.body ?? '';
+            const block = `${START}\n${status}\n${END}`;
+            const from = body.indexOf(START);
+            const to = body.indexOf(END);
+            await github.rest.pulls.update({
+              owner, repo, pull_number,
+              body: from >= 0 && to > from
+                ? body.slice(0, from) + block + body.slice(to + END.length)
+                : `${block}\n\n${body}`,
+            });
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number: pull_number },
+            );
+            const mine = comments.find(
+              (c) => c.user?.type === 'Bot' && c.body?.startsWith(START),
+            );
+            const comment = `${START}\n### 🧪 Test builds\n\n${status}`;
+            if (mine) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body: comment });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pull_number, body: comment });
+            }

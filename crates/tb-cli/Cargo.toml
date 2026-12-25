@@ -1,0 +1,31 @@
+[package]
+name = "tb-cli"
+description = "The testing-bench command line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "testing-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+serde_json.workspace = true
+tb-collect.workspace = true
+tb-core.workspace = true
+tb-report.workspace = true
+tb-runner.workspace = true
+tb-store.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
